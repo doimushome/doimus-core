@@ -514,19 +514,19 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
 {{if .Fields}}
     <form id="loginForm">
 {{range .Fields}}      <label for="f-{{.Name}}">{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}}</label>
-      <input id="f-{{.Name}}" name="{{.Name}}" type="{{if eq .Type "password"}}password{{else}}text{{end}}"{{if .Autocomplete}} autocomplete="{{.Autocomplete}}"{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>
+      <input id="f-{{.Name}}" name="{{.Name}}" type="{{if eq .Type "password"}}password{{else}}text{{end}}" autocapitalize="none" autocorrect="off" spellcheck="false"{{if .Autocomplete}} autocomplete="{{.Autocomplete}}"{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>
 {{end}}      <button id="loginGo" type="submit">{{if .SubmitLabel}}{{.SubmitLabel}}{{else}}Sign in{{end}}</button>
     </form>
     <form id="codeForm" hidden>
       <label for="f-code">Two-step code</label>
-      <input id="f-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false">
+      <input id="f-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false">
       <button id="codeGo" type="submit">{{if .SubmitLabel}}{{.SubmitLabel}}{{else}}Sign in{{end}}</button>
     </form>
     <p id="loginHint" class="hint"></p>
     <p class="muted">Your password is used only to sign in and is never saved on this hub.</p>
 {{else if .NeedsParam}}
     <form id="form">
-      <input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{.ParamLabel}}">
+      <input id="code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="{{.ParamLabel}}">
       <button id="go" type="submit">Continue</button>
     </form>
 {{else}}
