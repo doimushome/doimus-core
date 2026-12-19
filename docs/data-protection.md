@@ -9,9 +9,10 @@ Art. 30-style record that supports the public [Privacy Policy](https://doimus.co
 
 | Role | Entity | For what |
 |---|---|---|
-| Controller | the hub operator (you) | all data stored on the hub |
-| Processor | Matteo Crippa (Italy) | the push relay `push.doimus.com` **only** |
+| Controller (hub) | the hub operator (you) | all data stored on the hub |
+| Controller (services) | Matteo Crippa (Italy) | the push relay `push.doimus.com`, this website and support |
 | Sub-processors | Cloudflare, Apple APNs, Google FCM | see §5 |
+| Other recipients | Hugging Face, GitHub, Tally, Apple App Store, Google Play | see §5 |
 
 The hub is self-hosted: Matteo Crippa never receives, and cannot read, on-hub data. (The one exception is the opt-in push relay, which receives a device push token and the notification's title and body — see §5.)
 
@@ -19,6 +20,7 @@ The hub is self-hosted: Matteo Crippa never receives, and cannot read, on-hub da
 
 - **Contract / household control** — device state, rooms, automations, plugin configuration: needed to run the hub for its operator.
 - **Consent** — notifications, weather, camera features and cloud plugins: enabled by the operator, withdrawable at any time by disabling the feature.
+- **Legitimate interest** — website delivery and security, the push relay, and responding to support messages: necessary to provide, support and secure these services.
 
 ## 3. Records of processing (ROPA)
 
@@ -47,10 +49,14 @@ deletion is under the operator's direct control. Nothing in this table is retain
 
 | Recipient | Role | Data | Transfer mechanism |
 |---|---|---|---|
-| Cloudflare | relay hosting | visitor IP/metadata; device push tokens | EU-US Data Privacy Framework |
+| Cloudflare | website and relay hosting | visitor IP/metadata; device push tokens; hashed recovery secret | EU-US Data Privacy Framework |
 | Apple APNs | iOS push delivery | device token, title, body | Apple's own mechanism |
 | Google FCM | Android push delivery | device token, title, body | Google's own mechanism |
 | OpenWeatherMap | weather forecast | lat/lon (only if weather is configured) | provider's own terms |
+| Hugging Face | AI model download | IP/request metadata | provider's own terms |
+| GitHub | software updates, plugin catalog and plugin downloads | IP/request metadata | provider's own terms |
+| Tally | support form | the information you choose to submit | provider's own terms |
+| Apple App Store / Google Play | purchases | store account and purchase status | store's own terms |
 
 ## 6. Data-subject rights
 
@@ -60,7 +66,7 @@ requests:
 - **Access / portability** — full backup: `GET /api/v1/system/backup`.
 - **Erasure** — device delete cascades samples, energy rows and automations
   (`registry.Store.DeleteDevice`); activity-wipe endpoints; factory reset.
-- **Relay-side erasure** — disable notifications in the app, or `POST /v1/hubs/delete`.
+- **Relay-side erasure** — request deletion through https://doimus.com/support (the relay has an admin hard-delete). Disabling notifications stops sends but may leave tokens stored.
 
 Requests addressed to Matteo Crippa: https://doimus.com/support (30-day response).
 
