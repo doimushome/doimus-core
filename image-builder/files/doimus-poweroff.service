@@ -1,0 +1,12 @@
+[Unit]
+Description=Power off the board at the Doimus hub's request
+# The hub writes /opt/doimus/data/poweroff-requested only after its own
+# graceful shutdown has closed the database and stopped every plugin, so
+# cutting power here is safe for the SD card. The flag is removed first so a
+# reboot cannot re-trigger the request.
+
+[Service]
+Type=oneshot
+ExecStart=-/bin/rm -f /opt/doimus/data/poweroff-requested
+ExecStart=/usr/bin/sync
+ExecStart=/usr/bin/poweroff

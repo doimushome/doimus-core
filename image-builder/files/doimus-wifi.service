@@ -1,0 +1,19 @@
+[Unit]
+Description=Doimus WiFi client (connect using persisted credentials)
+# aw859a-wifi.service loads the sprdwl_ng module. Without this ordering the
+# join raced the module load, found no wireless interface in /sys/class/net,
+# and exited silently — the board then booted into setup-AP mode without
+# ever attempting the join. Wants= pulls the module load in even if Armbian's
+# unit were ever disabled.
+After=local-fs.target systemd-modules-load.service aw859a-wifi.service
+Wants=aw859a-wifi.service
+Before=doimus-provision.service doimus-docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/doimus-wifi.sh
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

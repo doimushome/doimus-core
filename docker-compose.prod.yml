@@ -1,0 +1,39 @@
+services:
+  doimus:
+    image: ghcr.io/doimushome/doimus-core:latest
+    restart: unless-stopped
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8765/api/v1/system/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    volumes:
+      - /opt/doimus/data:/home/doimus/.doimus
+    environment:
+      - DOIMUS_ENV=production
+      - DOIMUS_DATA=/home/doimus/.doimus
+      # Log level: any zap level (debug | info | warn | error are the useful ones).
+      # Defaults to "info" in production; an unrecognised value falls back to it.
+      - DOIMUS_LOG_LEVEL=info
+    # Backstop only — the real per-plugin bound is the Node heap cap the hub
+    # passes at spawn, with a container limit as the outer catch.
+    #
+    # This was 350M, which is below the hub's own measured floor: a dev stack
+    # with 10 plugins running idles at ~590 MiB, so the container was being
+    # OOM-killed and, with `restart: unless-stopped` above, restarted in a loop.
+    # 1G leaves headroom over that measurement for a fuller plugin set while
+    # still failing well before a 1 GB board is starved.
+    mem_limit: 1g
+    # One Node process per plugin host plus the hub's own goroutine-serving
+    # threads. A cap here is what stops one wedged plugin from forking the
+    # board to death, which no memory limit would catch in time.
+    pids_limit: 512
+    # Deliberately no cpus limit: MJPEG relay transcodes with ffmpeg, and
+    # throttling it would starve live view rather than protect anything.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

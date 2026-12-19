@@ -1,0 +1,30 @@
+.git/
+.gitignore
+*.md
+!LICENSE.md
+dist/
+# `make backup` writes these into the repo root; never ship them as build context.
+doimus-backup-*.tar.gz
+doimus-backup-*.doimus
+*.img.zst
+
+# Build context hygiene. These are gitignored but .gitignore does not apply to
+# Docker, so without these lines they are uploaded on every build and, worse,
+# copied into the builder stage by `COPY backend/ .` — including a freshly
+# compiled 40 MB+ binary in backend/tmp/air/, which then invalidates the build
+# cache on every run.
+backend/data/
+backend/tmp/
+backend/dist/
+backend/doimus
+backend/*-cache.json
+backend/.air.toml.bak
+
+# Local plugin checkouts and editor/OS noise.
+node_modules/
+**/node_modules/
+.DS_Store
+.idea/
+.gradle/
+.kotlin/
+local.properties

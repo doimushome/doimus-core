@@ -1,0 +1,1125 @@
+// Package backup writes and restores a Doimus hub archive: a consistent SQLite
+// snapshot plus the hub's configuration.
+//
+// Two modes are supported:
+//   - "safe" (default): server.secret and server.pin_hash are redacted from the
+//     archive. On restore the hub's *current* secrets are re-applied, so paired
+//     phones keep working. Suitable for routine backups.
+//   - "migration": the server secret is kept in the archive so that all
+//     encrypted-at-rest data (plugin configs, OAuth tokens, hub config secrets)
+//     stays decryptable on a different hub. Because the archive then carries the
+//     encryption key, migration archives should be passphrase-protected.
+//
+// A passphrase, when provided, encrypts the entire archive with scrypt +
+// AES-256-GCM. Redacting server secrets keeps a (safe) backup file from being a
+// usable credential store if it leaks.
+package backup
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/scrypt"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ErrPassphrase is the sentinel for an archive that cannot be decrypted with
+// the passphrase supplied: wrong passphrase, tampered ciphertext, or a missing
+// passphrase for an encrypted archive. Callers classify it with errors.Is
+// instead of matching the message text.
+var ErrPassphrase = errors.New("wrong passphrase")
+
+const (
+	// ArchiveDataDB is the entry holding the SQLite snapshot.
+	ArchiveDataDB = "doimus.db"
+	// ArchiveConfig is the (possibly secret-free) hub configuration.
+	ArchiveConfig = "config.yaml"
+	// ArchiveManifest describes the archive.
+	ArchiveManifest = "manifest.json"
+
+	// maxEntrySize bounds a single archive entry, so a hostile or corrupt
+	// archive cannot exhaust memory.
+	maxEntrySize = 256 << 20
+
+	// encMagic marks a passphrase-encrypted archive.
+	encMagic           = "doimus-backup-enc-v1"
+	encMagicV2         = "doimus-backup-enc-v2"
+	encryptedChunkSize = 64 << 10
+	// scrypt parameters.
+	scryptN      = 1 << 15
+	scryptR      = 8
+	scryptP      = 1
+	scryptKeyLen = 32
+	saltLen      = 16
+	nonceLen     = 12
+)
+
+// Manifest is stored as manifest.json in the archive.
+type Manifest struct {
+	App       string    `json:"app"`
+	Version   string    `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+const (
+	// ArchivePluginsRoot is the prefix for plugin entries in the archive.
+	ArchivePluginsRoot = "plugins/"
+)
+
+// Write streams a (possibly encrypted) archive of the hub's data to w. snapshot
+// must write a consistent copy of the SQLite database to the given path (the
+// caller uses Store.Backup, i.e. VACUUM INTO). mode is "safe" or "migration";
+// passphrase, when non-empty, encrypts the whole archive. installDir, when
+// non-empty, is walked and every plugin source directory is included in the
+// archive (under plugins/<package>/…) so that a restored hub can run without
+// network access to fetch git repos.  .git directories are excluded.
+func Write(w io.Writer, dbPath, configPath, version string, snapshot func(dst string) error, mode, passphrase string, installDir string) error {
+	if mode == "" {
+		mode = "safe"
+	}
+
+	var archiveWriter io.Writer = w
+	var encrypted *chunkedEncryptWriter
+	if passphrase != "" {
+		var err error
+		encrypted, err = newChunkedEncryptWriter(w, passphrase)
+		if err != nil {
+			return err
+		}
+		archiveWriter = encrypted
+	}
+
+	gz := gzip.NewWriter(archiveWriter)
+	tw := tar.NewWriter(gz)
+	if err := writeArchive(tw, dbPath, configPath, version, snapshot, mode, installDir); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	if encrypted != nil {
+		return encrypted.Close()
+	}
+	return nil
+}
+
+func writeArchive(tw *tar.Writer, dbPath, configPath, version string, snapshot func(dst string) error, mode, installDir string) error {
+	manifest, err := json.MarshalIndent(Manifest{
+		App:       "doimus",
+		Version:   version,
+		CreatedAt: time.Now().UTC(),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeBytes(tw, ArchiveManifest, manifest); err != nil {
+		return err
+	}
+
+	if raw, err := os.ReadFile(configPath); err == nil {
+		secrets := redactSecrets
+		if mode == "migration" {
+			secrets = keepSecrets
+		}
+		out, err := mergeConfig(raw, nil, secrets)
+		if err != nil {
+			return fmt.Errorf("merge config: %w", err)
+		}
+		if err := writeBytes(tw, ArchiveConfig, out); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	tmp, err := os.CreateTemp("", "doimus-backup-*.db")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpPath)
+
+	if err := snapshot(tmpPath); err != nil {
+		return fmt.Errorf("snapshot database: %w", err)
+	}
+	if err := writeFile(tw, ArchiveDataDB, tmpPath); err != nil {
+		return err
+	}
+
+	// Include installed plugins so a restored hub can run without network
+	// access to fetch git repos.  .git directories are excluded because they
+	// are large and never needed for a functional restore.
+	if installDir != "" {
+		if err := archivePluginDirs(tw, installDir); err != nil {
+			return fmt.Errorf("archive plugins: %w", err)
+		}
+	}
+	return nil
+}
+
+// Restore applies an uploaded archive, then restarts the hub. It writes a safety copy of the
+// current database and config first, and returns the directory they were saved
+// to. The caller must restart the hub for the restored data to take effect.
+// passphrase is required when the archive is encrypted. installDir, when
+// non-empty, is where plugin directories (under plugins/<package>/) are
+// extracted so that the restored hub can run without network access to fetch
+// git repos.  Plugins are extracted before db/config so the new process sees
+// them on startup.
+func Restore(r io.Reader, dbPath, configPath, passphrase string, installDir string) (string, error) {
+	tmp, err := os.CreateTemp("", "doimus-restore-upload-*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary archive: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := io.Copy(tmp, r); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("read archive: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close temporary archive: %w", err)
+	}
+	return RestoreFromPath(tmp.Name(), dbPath, configPath, passphrase, installDir)
+}
+
+// RestoreFromPath restores an archive from a local file. Legacy v1 encrypted
+// archives still require whole-archive buffering for AES-GCM authentication.
+func RestoreFromPath(path, dbPath, configPath, passphrase string, installDir string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open archive: %w", err)
+	}
+	defer f.Close()
+
+	// Read just the magic header to determine if the archive is encrypted.
+	hdr := make([]byte, len(encMagicV2))
+	if _, err := io.ReadFull(f, hdr); err != nil {
+		return "", fmt.Errorf("read archive header: %w", err)
+	}
+
+	var reader io.Reader
+
+	if isEncrypted(hdr) {
+		if passphrase == "" {
+			return "", fmt.Errorf("%w: archive is encrypted; passphrase required", ErrPassphrase)
+		}
+		if bytes.HasPrefix(hdr, []byte(encMagicV2)) {
+			plain, err := newChunkedDecryptReader(f, passphrase)
+			if err != nil {
+				return "", fmt.Errorf("decrypt archive: %w", err)
+			}
+			tmp, err := os.CreateTemp("", "doimus-restore-*.archive")
+			if err != nil {
+				return "", fmt.Errorf("create decrypted archive temp file: %w", err)
+			}
+			tmpPath := tmp.Name()
+			defer os.Remove(tmpPath)
+			if _, err := io.Copy(tmp, plain); err != nil {
+				_ = tmp.Close()
+				return "", fmt.Errorf("decrypt archive: %w", err)
+			}
+			if err := tmp.Close(); err != nil {
+				return "", fmt.Errorf("close decrypted archive: %w", err)
+			}
+			plainFile, err := os.Open(tmpPath)
+			if err != nil {
+				return "", fmt.Errorf("open decrypted archive: %w", err)
+			}
+			defer plainFile.Close()
+			gz, err := gzip.NewReader(plainFile)
+			if err != nil {
+				return "", fmt.Errorf("read archive: %w", err)
+			}
+			defer gz.Close()
+			return restoreFromTar(tar.NewReader(gz), dbPath, configPath, installDir)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return "", fmt.Errorf("seek backup: %w", err)
+		}
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return "", fmt.Errorf("read archive: %w", err)
+		}
+		plain, err := decryptArchive(data, passphrase)
+		if err != nil {
+			return "", fmt.Errorf("decrypt archive: %w", err)
+		}
+		reader = bytes.NewReader(plain)
+	} else {
+		// Rewind to beginning for the gzip reader.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return "", fmt.Errorf("seek backup: %w", err)
+		}
+		reader = f
+	}
+
+	gz, err := gzip.NewReader(reader)
+	if err != nil {
+		return "", fmt.Errorf("read archive: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+
+	return restoreFromTar(tr, dbPath, configPath, installDir)
+}
+
+// restoreFromTar stages every archive entry before changing any live file. A
+// malformed or truncated archive therefore leaves the hub untouched, including
+// its plugin sources.
+func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (string, error) {
+	var dbTemp *os.File
+	var configBytes []byte
+	var stagingRoot string
+	stagedPlugins := make(map[string]pluginTarget)
+	defer func() {
+		if dbTemp != nil {
+			_ = dbTemp.Close()
+			_ = os.Remove(dbTemp.Name())
+		}
+		if stagingRoot != "" {
+			_ = os.RemoveAll(stagingRoot)
+		}
+	}()
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", fmt.Errorf("read archive: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if hdr.Size > maxEntrySize {
+			return "", fmt.Errorf("archive entry exceeds %d bytes", maxEntrySize)
+		}
+		// Plugin sources take precedence over the hub files: a plugin may
+		// legitimately ship config.yaml or doimus.db, and those must not be
+		// mistaken for the hub's own files.
+		if installDir != "" && len(hdr.Name) > len(ArchivePluginsRoot) && strings.HasPrefix(hdr.Name, ArchivePluginsRoot) {
+			dest, err := pluginRestorePath(installDir, hdr.Name)
+			if err != nil {
+				return "", fmt.Errorf("invalid plugin archive path %q: %w", hdr.Name, err)
+			}
+			// pluginRestorePath validated this name; the cleaned relative
+			// path is safe to replay against the staging and install dirs.
+			rel := filepath.FromSlash(path.Clean(strings.TrimPrefix(hdr.Name, ArchivePluginsRoot)))
+			if stagingRoot == "" {
+				stagingRoot, err = os.MkdirTemp("", "doimus-restore-plugins-*")
+				if err != nil {
+					return "", fmt.Errorf("create plugin staging directory: %w", err)
+				}
+				// Containment checks compare absolute paths; keep the
+				// resolved form so /var and /private/var do not differ.
+				stagingRoot, err = filepath.EvalSymlinks(stagingRoot)
+				if err != nil {
+					return "", fmt.Errorf("resolve plugin staging directory: %w", err)
+				}
+			}
+			staged := filepath.Join(stagingRoot, rel)
+			if err := makePluginDirs(filepath.Dir(staged), stagingRoot); err != nil {
+				return "", fmt.Errorf("create plugin staging dir for %s: %w", hdr.Name, err)
+			}
+			if err := writeStreamAtomic(staged, tr, 0o644); err != nil {
+				return "", fmt.Errorf("stage plugin file %s: %w", hdr.Name, err)
+			}
+			stagedPlugins[rel] = pluginTarget{rel: rel, dest: dest}
+			continue
+		}
+
+		switch filepath.Base(hdr.Name) {
+		case ArchiveDataDB:
+			if dbTemp == nil {
+				dbTemp, err = os.CreateTemp(filepath.Dir(dbPath), ".restore-db-*")
+				if err != nil {
+					return "", fmt.Errorf("create temporary database: %w", err)
+				}
+			} else {
+				if err := dbTemp.Truncate(0); err != nil {
+					return "", fmt.Errorf("truncate temporary database: %w", err)
+				}
+				if _, err := dbTemp.Seek(0, io.SeekStart); err != nil {
+					return "", fmt.Errorf("rewind temporary database: %w", err)
+				}
+			}
+			if _, err := io.Copy(dbTemp, tr); err != nil {
+				return "", fmt.Errorf("read database entry: %w", err)
+			}
+		case ArchiveConfig:
+			configBytes, err = readLimited(tr, maxEntrySize)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	if dbTemp == nil {
+		return "", fmt.Errorf("archive does not contain %s", ArchiveDataDB)
+	}
+	if err := dbTemp.Close(); err != nil {
+		return "", fmt.Errorf("close temporary database: %w", err)
+	}
+
+	var merged []byte
+	if configBytes != nil {
+		var mergeErr error
+		merged, mergeErr = mergeConfig(configBytes, liveConfig(configPath), inheritSecrets)
+		if mergeErr != nil {
+			return "", fmt.Errorf("merge config: %w", mergeErr)
+		}
+	}
+
+	targets := make([]pluginTarget, 0, len(stagedPlugins))
+	for _, target := range stagedPlugins {
+		targets = append(targets, target)
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].rel < targets[j].rel })
+
+	safety := filepath.Join(filepath.Dir(dbPath), ".restore-safety-"+time.Now().UTC().Format("20060102T150405.000000000"))
+	if err := os.MkdirAll(safety, 0o700); err != nil {
+		return "", err
+	}
+	resolvedSafety, err := filepath.EvalSymlinks(safety)
+	if err != nil {
+		return "", err
+	}
+	if err := copyIfExists(dbPath, filepath.Join(safety, filepath.Base(dbPath))); err != nil {
+		return "", err
+	}
+	if err := copyIfExists(configPath, filepath.Join(safety, filepath.Base(configPath))); err != nil {
+		return "", err
+	}
+
+	applied, err := applyStagedPlugins(installDir, stagingRoot, targets, resolvedSafety)
+	if err != nil {
+		rollbackPlugins(applied, resolvedSafety)
+		return "", err
+	}
+
+	if merged != nil {
+		if err := writeFileAtomic(configPath, merged, 0o600); err != nil {
+			rollbackPlugins(applied, resolvedSafety)
+			return "", err
+		}
+	}
+
+	if err := os.Rename(dbTemp.Name(), dbPath); err != nil {
+		if merged != nil {
+			_ = copyIfExists(filepath.Join(resolvedSafety, filepath.Base(configPath)), configPath)
+		}
+		rollbackPlugins(applied, resolvedSafety)
+		return "", err
+	}
+	// Drop the previous database's WAL/SHM, which no longer match the new file.
+	_ = os.Remove(dbPath + "-wal")
+	_ = os.Remove(dbPath + "-shm")
+
+	return safety, nil
+}
+
+type pluginTarget struct {
+	rel  string
+	dest string
+}
+
+type appliedPlugin struct {
+	pluginTarget
+	existed bool
+}
+
+// applyStagedPlugins copies staged plugin files into the live install dir.
+// Every file it replaces is first saved under the safety directory so the
+// caller can roll back if a later step fails.
+func applyStagedPlugins(installDir, stagingRoot string, targets []pluginTarget, safety string) ([]appliedPlugin, error) {
+	var applied []appliedPlugin
+	for _, target := range targets {
+		relPath, dest := target.rel, target.dest
+		existed := false
+		if _, err := os.Lstat(dest); err == nil {
+			existed = true
+			backupPath := filepath.Join(safety, "plugins", relPath)
+			if err := makePluginDirs(filepath.Dir(backupPath), safety); err != nil {
+				return applied, err
+			}
+			in, err := os.Open(dest)
+			if err != nil {
+				return applied, err
+			}
+			err = writeStreamAtomic(backupPath, in, 0o600)
+			_ = in.Close()
+			if err != nil {
+				return applied, err
+			}
+		} else if !os.IsNotExist(err) {
+			return applied, err
+		}
+		if err := makePluginDirs(filepath.Dir(dest), installDir); err != nil {
+			return applied, err
+		}
+		in, err := os.Open(filepath.Join(stagingRoot, relPath))
+		if err != nil {
+			return applied, err
+		}
+		err = writeStreamAtomic(dest, in, 0o644)
+		_ = in.Close()
+		if err != nil {
+			return applied, err
+		}
+		applied = append(applied, appliedPlugin{pluginTarget: target, existed: existed})
+	}
+	return applied, nil
+}
+
+func rollbackPlugins(applied []appliedPlugin, safety string) {
+	for i := len(applied) - 1; i >= 0; i-- {
+		a := applied[i]
+		if !a.existed {
+			_ = os.Remove(a.dest)
+			continue
+		}
+		in, err := os.Open(filepath.Join(safety, "plugins", a.rel))
+		if err != nil {
+			continue
+		}
+		err = writeStreamAtomic(a.dest, in, 0o644)
+		_ = in.Close()
+	}
+}
+
+func pluginRestorePath(installDir, archiveName string) (string, error) {
+	relative := strings.TrimPrefix(archiveName, ArchivePluginsRoot)
+	if relative == archiveName || !filepath.IsLocal(filepath.FromSlash(relative)) {
+		return "", fmt.Errorf("path is not local")
+	}
+	clean := path.Clean(relative)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("path escapes plugin directory")
+	}
+
+	root, err := filepath.Abs(installDir)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, filepath.FromSlash(clean))
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path escapes plugin directory")
+	}
+	return target, nil
+}
+
+func makePluginDirs(dir, root string) error {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return fmt.Errorf("directory escapes plugin directory")
+	}
+
+	current := root
+	if err := rejectSymlink(current); err != nil {
+		return err
+	}
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "." || part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		switch {
+		case err == nil:
+			if info.Mode()&os.ModeSymlink != 0 {
+				if err := os.Remove(current); err != nil {
+					return err
+				}
+				if err := os.Mkdir(current, 0o755); err != nil {
+					return err
+				}
+			} else if !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", current)
+			}
+		case os.IsNotExist(err):
+			if err := os.Mkdir(current, 0o755); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+		check, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if check.Mode()&os.ModeSymlink != 0 || !check.IsDir() {
+			return fmt.Errorf("%s is not a directory", current)
+		}
+	}
+	return nil
+}
+
+func rejectSymlink(name string) error {
+	info, err := os.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink", name)
+	}
+	return nil
+}
+
+// isEncrypted reports whether data carries the encrypted-archive magic header.
+func isEncrypted(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(encMagic)) || bytes.HasPrefix(data, []byte(encMagicV2))
+}
+
+type chunkedEncryptWriter struct {
+	w           io.Writer
+	gcm         cipher.AEAD
+	noncePrefix [8]byte
+	counter     uint32
+	buffer      []byte
+	closed      bool
+}
+
+func newChunkedEncryptWriter(w io.Writer, passphrase string) (*chunkedEncryptWriter, error) {
+	salt := make([]byte, saltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	var noncePrefix [8]byte
+	if _, err := rand.Read(noncePrefix[:]); err != nil {
+		return nil, err
+	}
+	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	header := append([]byte(encMagicV2), salt...)
+	header = append(header, noncePrefix[:]...)
+	if err := writeFull(w, header); err != nil {
+		return nil, err
+	}
+	return &chunkedEncryptWriter{
+		w:           w,
+		gcm:         gcm,
+		noncePrefix: noncePrefix,
+		buffer:      make([]byte, 0, encryptedChunkSize),
+	}, nil
+}
+
+func (w *chunkedEncryptWriter) Write(p []byte) (int, error) {
+	if w.closed {
+		return 0, fmt.Errorf("write to closed encrypted archive")
+	}
+	total := 0
+	for len(p) > 0 {
+		n := encryptedChunkSize - len(w.buffer)
+		if n > len(p) {
+			n = len(p)
+		}
+		w.buffer = append(w.buffer, p[:n]...)
+		p = p[n:]
+		total += n
+		if len(w.buffer) == encryptedChunkSize {
+			if err := w.flushChunk(); err != nil {
+				return total, err
+			}
+		}
+	}
+	return total, nil
+}
+
+func (w *chunkedEncryptWriter) flushChunk() error {
+	if len(w.buffer) == 0 {
+		return nil
+	}
+	if w.counter == ^uint32(0) {
+		return fmt.Errorf("encrypted archive is too large")
+	}
+	if err := w.writeChunk(w.buffer); err != nil {
+		return err
+	}
+	w.counter++
+	w.buffer = w.buffer[:0]
+	return nil
+}
+
+func (w *chunkedEncryptWriter) writeChunk(plain []byte) error {
+	nonce := chunkNonce(w.noncePrefix, w.counter)
+	aad := chunkAAD(w.counter)
+	sealed := w.gcm.Seal(nil, nonce, plain, aad)
+	var size [4]byte
+	binary.BigEndian.PutUint32(size[:], uint32(len(plain)))
+	if err := writeFull(w.w, size[:]); err != nil {
+		return err
+	}
+	return writeFull(w.w, sealed)
+}
+
+func (w *chunkedEncryptWriter) Close() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	if err := w.flushChunk(); err != nil {
+		return err
+	}
+	nonce := chunkNonce(w.noncePrefix, w.counter)
+	sealed := w.gcm.Seal(nil, nonce, nil, chunkAAD(w.counter))
+	var end [4]byte
+	if err := writeFull(w.w, end[:]); err != nil {
+		return err
+	}
+	return writeFull(w.w, sealed)
+}
+
+type chunkedDecryptReader struct {
+	r           io.Reader
+	gcm         cipher.AEAD
+	noncePrefix [8]byte
+	counter     uint32
+	buffer      []byte
+	done        bool
+}
+
+func newChunkedDecryptReader(r io.Reader, passphrase string) (*chunkedDecryptReader, error) {
+	salt := make([]byte, saltLen)
+	if _, err := io.ReadFull(r, salt); err != nil {
+		return nil, fmt.Errorf("read encrypted archive salt: %w", err)
+	}
+	var noncePrefix [8]byte
+	if _, err := io.ReadFull(r, noncePrefix[:]); err != nil {
+		return nil, fmt.Errorf("read encrypted archive nonce: %w", err)
+	}
+	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &chunkedDecryptReader{r: r, gcm: gcm, noncePrefix: noncePrefix}, nil
+}
+
+func (r *chunkedDecryptReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for len(r.buffer) == 0 && !r.done {
+		if err := r.readChunk(); err != nil {
+			return 0, err
+		}
+	}
+	if len(r.buffer) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.buffer)
+	r.buffer = r.buffer[n:]
+	return n, nil
+}
+
+func (r *chunkedDecryptReader) readChunk() error {
+	var sizeBytes [4]byte
+	if _, err := io.ReadFull(r.r, sizeBytes[:]); err != nil {
+		return fmt.Errorf("read encrypted archive chunk size: %w", err)
+	}
+	size := binary.BigEndian.Uint32(sizeBytes[:])
+	if size > encryptedChunkSize {
+		return fmt.Errorf("encrypted archive chunk exceeds %d bytes", encryptedChunkSize)
+	}
+	sealed := make([]byte, int(size)+r.gcm.Overhead())
+	if _, err := io.ReadFull(r.r, sealed); err != nil {
+		return fmt.Errorf("read encrypted archive chunk: %w", err)
+	}
+	plain, err := r.gcm.Open(nil, chunkNonce(r.noncePrefix, r.counter), sealed, chunkAAD(r.counter))
+	if err != nil {
+		return fmt.Errorf("%w: authenticate encrypted archive chunk: %v", ErrPassphrase, err)
+	}
+	if r.counter == ^uint32(0) && size != 0 {
+		return fmt.Errorf("encrypted archive is too large")
+	}
+	r.counter++
+	if size == 0 {
+		r.done = true
+		return nil
+	}
+	r.buffer = plain
+	return nil
+}
+
+func chunkNonce(prefix [8]byte, counter uint32) []byte {
+	nonce := make([]byte, 12)
+	copy(nonce, prefix[:])
+	binary.BigEndian.PutUint32(nonce[8:], counter)
+	return nonce
+}
+
+func chunkAAD(counter uint32) []byte {
+	var aad [4]byte
+	binary.BigEndian.PutUint32(aad[:], counter)
+	return aad[:]
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+// secretMode selects how a config's server secrets are handled.
+type secretMode int
+
+const (
+	// redactSecrets blanks server.secret and server.pin_hash: a safe archive
+	// must not double as a credential store.
+	redactSecrets secretMode = iota
+	// keepSecrets leaves server.secret and server.pin_hash untouched: a
+	// migration archive carries the hub's encryption key, so its own secrets
+	// have to stay as they are.
+	keepSecrets
+	// inheritSecrets copies the live hub's server.secret and server.pin_hash
+	// into the config: restoring must not invalidate paired phones or change
+	// the pairing PIN. A config that already carries a secret of its own is
+	// left alone — that is a migration archive.
+	inheritSecrets
+)
+
+// mergeConfig applies the secret handling for the given mode to a config.yaml
+// byte slice and returns the merged document.
+//
+// live is the hub's live config and may be nil when there is nothing to
+// inherit from.
+func mergeConfig(raw []byte, live map[string]any, mode secretMode) ([]byte, error) {
+	if mode == keepSecrets {
+		// A migration archive carries the hub's encryption key: the config is
+		// archived exactly as it is.
+		return raw, nil
+	}
+
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	server, _ := doc["server"].(map[string]any)
+
+	switch mode {
+	case redactSecrets:
+		if server == nil {
+			// No server section: there is nothing to redact.
+			return yaml.Marshal(doc)
+		}
+		server["secret"] = ""
+		server["pin_hash"] = ""
+		return yaml.Marshal(doc)
+
+	case inheritSecrets:
+		if server == nil {
+			server = map[string]any{}
+			doc["server"] = server
+		}
+		if secret, _ := server["secret"].(string); secret != "" {
+			// Migration archive: adopt the secret it carries.
+			return yaml.Marshal(doc)
+		}
+		liveServer, _ := live["server"].(map[string]any)
+		if liveServer == nil {
+			// No live secrets: keep the archived (secret-free) config as-is.
+			return yaml.Marshal(doc)
+		}
+		if v, ok := liveServer["secret"]; ok {
+			server["secret"] = v
+		}
+		if v, ok := liveServer["pin_hash"]; ok {
+			server["pin_hash"] = v
+		}
+		return yaml.Marshal(doc)
+	}
+
+	return nil, fmt.Errorf("unknown secret mode %d", mode)
+}
+
+// liveConfig reads the hub's live config. A missing or broken file yields nil,
+// which leaves the archived config's own (secret-free) values in place.
+func liveConfig(path string) map[string]any {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	return doc
+}
+
+// --- encryption helpers ---
+
+func decryptArchive(data []byte, passphrase string) ([]byte, error) {
+	off := len(encMagic)
+	if len(data) < off+saltLen+nonceLen {
+		return nil, fmt.Errorf("truncated encrypted archive")
+	}
+	salt := data[off : off+saltLen]
+	off += saltLen
+	nonce := data[off : off+nonceLen]
+	off += nonceLen
+	ct := data[off:]
+
+	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: decrypt archive: %v", ErrPassphrase, err)
+	}
+	return pt, nil
+}
+
+// archivePluginDirs walks installDir and adds every non-hidden file from each
+// plugin subdirectory into the archive under plugins/<package>/….  .git and
+// .github directories are skipped because they are large and not needed for a
+// functional restore. Symlinks are followed so their real content is archived
+// rather than the bare link targets.
+func archivePluginDirs(tw *tar.Writer, installDir string) error {
+	entries, err := os.ReadDir(installDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // no plugins directory — nothing to archive.
+		}
+		return err
+	}
+	for _, entry := range entries {
+		// Follow top-level symlinks (dev installs symlink plugin repos into the
+		// plugins dir) so their real content is archived too.
+		isDir := entry.IsDir()
+		if entry.Type()&os.ModeSymlink != 0 {
+			if stat, err := os.Stat(filepath.Join(installDir, entry.Name())); err == nil && stat.IsDir() {
+				isDir = true
+			}
+		}
+		if !isDir || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		pkgDir := filepath.Join(installDir, entry.Name())
+		// Resolve symlinks (dev installs symlink plugin repos) so Walk descends.
+		walkRoot := pkgDir
+		if resolved, err := filepath.EvalSymlinks(pkgDir); err == nil {
+			walkRoot = resolved
+		}
+		relPrefix := filepath.Join("plugins", entry.Name())
+		err = filepath.Walk(walkRoot, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			name := info.Name()
+			// Skip .git and .github directories entirely — large and unused on restore.
+			if info.IsDir() && (name == ".git" || name == ".github") {
+				return filepath.SkipDir
+			}
+			rel, err := filepath.Rel(walkRoot, path)
+			if err != nil {
+				return err
+			}
+			tarName := filepath.ToSlash(filepath.Join(relPrefix, rel))
+
+			// Walk's FileInfo comes from Lstat, which reports IsDir=false for
+			// symlinks and reports the link target's length as Size rather than
+			// the real file's size. Follow symlinks so we archive their actual
+			// content with a correct header size.
+			resolved := info
+			isDir := info.IsDir()
+			if !isDir && info.Mode()&os.ModeSymlink != 0 {
+				if stat, err := os.Stat(path); err == nil {
+					resolved = stat
+					isDir = stat.IsDir()
+				}
+			}
+
+			if isDir {
+				hdr := &tar.Header{
+					Name:     tarName + "/",
+					Typeflag: tar.TypeDir,
+					Mode:     0o755,
+					ModTime:  resolved.ModTime(),
+				}
+				return tw.WriteHeader(hdr)
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				// Broken symlink or permission-denied — skip only this entry.
+				fmt.Fprintf(os.Stderr, "backup: skipping unreadable plugin file: %s (%v)\n", path, err)
+				return nil
+			}
+			defer f.Close()
+			hdr, err := tar.FileInfoHeader(resolved, "")
+			if err != nil {
+				return err
+			}
+			hdr.Name = tarName
+			hdr.Mode = 0o644
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			_, err = io.Copy(tw, f)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- tar helpers ---
+
+func writeBytes(tw *tar.Writer, name string, data []byte) error {
+	hdr := &tar.Header{
+		Name:    name,
+		Mode:    0o600,
+		Size:    int64(len(data)),
+		ModTime: time.Now(),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err := tw.Write(data)
+	return err
+}
+
+func writeFile(tw *tar.Writer, name, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	hdr := &tar.Header{
+		Name:    name,
+		Mode:    0o600,
+		Size:    info.Size(),
+		ModTime: info.ModTime(),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
+}
+
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("archive entry exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+// writeFileAtomic writes data to path via a temp file and rename, preserving
+// owner-only permissions.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	return writeStreamAtomic(path, bytes.NewReader(data), mode)
+}
+
+func writeStreamAtomic(path string, data io.Reader, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".restore-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := io.Copy(tmp, data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func copyIfExists(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
+}

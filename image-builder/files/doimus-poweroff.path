@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for a Doimus hub board-poweroff request
+# The hub writes /opt/doimus/data/poweroff-requested after its own graceful
+# shutdown (database closed, plugins stopped). The path unit reacts within
+# milliseconds and triggers doimus-poweroff.service.
+
+[Path]
+PathExists=/opt/doimus/data/poweroff-requested
+Unit=doimus-poweroff.service
+
+[Install]
+WantedBy=multi-user.target

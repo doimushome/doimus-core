@@ -1,0 +1,601 @@
+package backup
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"golang.org/x/crypto/scrypt"
+	"gopkg.in/yaml.v3"
+)
+
+func TestWriteRestoreRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+
+	// Live hub state, whose secrets must survive the restore.
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8765\n  secret: live-secret\n  pin_hash: live-hash\ntimezone: Europe/Rome\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("OLDDB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// An archive built from a different state.
+	srcDir := t.TempDir()
+	srcCfg := filepath.Join(srcDir, "config.yaml")
+	if err := os.WriteFile(srcCfg, []byte("server:\n  port: 8765\n  secret: archive-secret\n  pin_hash: archive-hash\ntimezone: UTC\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	err := Write(&buf, filepath.Join(srcDir, "doimus.db"), srcCfg, "1.2.3", func(dst string) error {
+		return os.WriteFile(dst, []byte("NEWDB"), 0o600)
+	}, "safe", "", "")
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte("archive-secret")) {
+		t.Fatal("archive leaked the server secret")
+	}
+
+	safety, err := Restore(&buf, dbPath, cfgPath, "", "")
+	if err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if safety == "" {
+		t.Fatal("expected a safety directory")
+	}
+
+	if got, _ := os.ReadFile(dbPath); string(got) != "NEWDB" {
+		t.Fatalf("database not restored: %q", got)
+	}
+
+	gotCfg, _ := os.ReadFile(cfgPath)
+	var m map[string]any
+	if err := yaml.Unmarshal(gotCfg, &m); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := m["server"].(map[string]any)
+	if server["secret"] != "live-secret" {
+		t.Fatalf("secret not preserved: %v", server["secret"])
+	}
+	if server["pin_hash"] != "live-hash" {
+		t.Fatalf("pin_hash not preserved: %v", server["pin_hash"])
+	}
+	if m["timezone"] != "UTC" {
+		t.Fatalf("archived config not applied: %v", m["timezone"])
+	}
+
+	// The previous database was saved alongside.
+	if _, err := os.Stat(filepath.Join(safety, "doimus.db")); err != nil {
+		t.Fatalf("safety copy missing: %v", err)
+	}
+}
+
+func TestRestoreRejectsArchiveWithoutDatabase(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = writeBytes(tw, ArchiveConfig, []byte("server: {}\n"))
+	_ = tw.Close()
+	_ = gz.Close()
+
+	dir := t.TempDir()
+	if _, err := Restore(&buf, filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", ""); err == nil {
+		t.Fatal("expected an error for an archive without a database")
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestRestoreLargeEntriesUsesBoundedMemory(t *testing.T) {
+	const entrySize = 32 << 20
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "plugins")
+	if err := os.Mkdir(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.Create(filepath.Join(dir, "backup.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(archive)
+	tw := tar.NewWriter(gz)
+	for _, name := range []string{ArchiveDataDB, "plugins/example/data.bin"} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: entrySize}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.CopyN(tw, zeroReader{}, entrySize); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	dbPath := filepath.Join(dir, "doimus.db")
+	if _, err := RestoreFromPath(archive.Name(), dbPath, filepath.Join(dir, "config.yaml"), "", installDir); err != nil {
+		t.Fatalf("restore large entries: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("restore allocated %d bytes for two 32 MiB entries", allocated)
+	if allocated > 16<<20 {
+		t.Fatalf("restore allocated %d bytes for streamed entries; want at most 16 MiB", allocated)
+	}
+	for _, name := range []string{dbPath, filepath.Join(installDir, "example", "data.bin")} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() != entrySize {
+			t.Fatalf("%s size = %d, want %d", name, info.Size(), entrySize)
+		}
+	}
+}
+
+func TestRestoreRejectsOversizedEntry(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: ArchiveDataDB, Size: maxEntrySize + 1}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, err := restoreFromTar(tar.NewReader(&buf), filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), ""); err == nil {
+		t.Fatal("expected oversized entry to be rejected")
+	}
+}
+
+func TestRestoreTruncatedDatabaseKeepsOriginal(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	if err := os.WriteFile(dbPath, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: ArchiveDataDB, Size: 1024}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("incomplete")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, filepath.Join(dir, "config.yaml"), ""); err == nil {
+		t.Fatal("expected truncated database to be rejected")
+	}
+	got, err := os.ReadFile(dbPath)
+	if err != nil || string(got) != "original" {
+		t.Fatalf("original database = %q, err = %v", got, err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".restore-db-*"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("temporary database files remain: %v, err = %v", matches, err)
+	}
+}
+
+func TestRestoreStagesPluginsBeforeTouchingLiveFiles(t *testing.T) {
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "plugins")
+	livePlugin := filepath.Join(installDir, "live", "keep.js")
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(livePlugin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(livePlugin, []byte("ORIGINAL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("LIVEDB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = writeBytes(tw, "plugins/live/new.js", []byte("NEW"))
+	if err := tw.WriteHeader(&tar.Header{Name: ArchiveDataDB, Size: maxEntrySize + 1}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir); err == nil {
+		t.Fatal("expected the malformed archive to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "live", "new.js")); err == nil {
+		t.Fatal("plugin file was written before the archive was fully validated")
+	}
+	if got, _ := os.ReadFile(livePlugin); string(got) != "ORIGINAL" {
+		t.Fatalf("existing plugin file changed: %q", got)
+	}
+	if got, _ := os.ReadFile(dbPath); string(got) != "LIVEDB" {
+		t.Fatalf("database changed: %q", got)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(dir, ".restore-safety-*")); len(matches) != 0 {
+		t.Fatalf("safety copy created for a rejected archive: %v", matches)
+	}
+}
+
+func TestRestoreRollsBackAppliedPluginsOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "plugins")
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.MkdirAll(filepath.Join(installDir, "aaa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "aaa", "added.js"), []byte("ORIGINAL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A directory where an archive plugin file must be written makes the
+	// apply step fail after earlier files have been replaced.
+	if err := os.MkdirAll(filepath.Join(installDir, "zzz", "collision.js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("LIVEDB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = writeBytes(tw, "plugins/aaa/added.js", []byte("UPDATED"))
+	_ = writeBytes(tw, "plugins/bbb/new.js", []byte("NEW"))
+	_ = writeBytes(tw, "plugins/zzz/collision.js", []byte("BLOCKED"))
+	_ = writeBytes(tw, ArchiveDataDB, []byte("NEWDB"))
+	_ = writeBytes(tw, ArchiveConfig, []byte("server:\n  port: 2\n"))
+	_ = tw.Close()
+
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir); err == nil {
+		t.Fatal("expected the colliding plugin file to fail the restore")
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, "aaa", "added.js")); string(got) != "ORIGINAL" {
+		t.Fatalf("replaced plugin file was not rolled back: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "bbb", "new.js")); err == nil {
+		t.Fatal("newly written plugin file was not removed on rollback")
+	}
+	if got, _ := os.ReadFile(dbPath); string(got) != "LIVEDB" {
+		t.Fatalf("database changed on failed apply: %q", got)
+	}
+	if got, _ := os.ReadFile(cfgPath); string(got) != "server:\n  port: 1\n" {
+		t.Fatalf("config changed on failed apply: %q", got)
+	}
+	safety, err := filepath.Glob(filepath.Join(dir, ".restore-safety-*"))
+	if err != nil || len(safety) != 1 {
+		t.Fatalf("safety directories = %v, err = %v", safety, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(safety[0], "plugins", "aaa", "added.js")); err != nil || string(got) != "ORIGINAL" {
+		t.Fatalf("plugin safety copy = %q, err = %v", got, err)
+	}
+}
+
+func TestRestoreKeepsPluginFilesWithHubFilenames(t *testing.T) {
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "plugins")
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("LIVEDB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = writeBytes(tw, "plugins/pkg/config.yaml", []byte("PLUGIN-CONFIG"))
+	_ = writeBytes(tw, "plugins/pkg/doimus.db", []byte("PLUGIN-DB"))
+	_ = writeBytes(tw, ArchiveDataDB, []byte("NEWDB"))
+	_ = writeBytes(tw, ArchiveConfig, []byte("server:\n  port: 2\n"))
+	_ = tw.Close()
+
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	for name, want := range map[string]string{
+		filepath.Join(installDir, "pkg", "config.yaml"): "PLUGIN-CONFIG",
+		filepath.Join(installDir, "pkg", "doimus.db"):   "PLUGIN-DB",
+		dbPath: "NEWDB",
+	} {
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, err = %v; want %q", name, got, err, want)
+		}
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := doc["server"].(map[string]any)
+	if server["port"] != 2 {
+		t.Fatalf("hub config was overwritten by the plugin file: %q", raw)
+	}
+}
+
+func TestRestoreIgnoresPathTraversalEntries(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  secret: s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = writeBytes(tw, "../evil.txt", []byte("x"))
+	_ = writeBytes(tw, ArchiveDataDB, []byte("DB"))
+	_ = tw.Close()
+	_ = gz.Close()
+
+	if _, err := Restore(&buf, dbPath, cfgPath, "", ""); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil.txt")); err == nil {
+		t.Fatal("a path-traversal entry was written outside the data dir")
+	}
+}
+
+func TestRestoreRejectsPluginPathTraversal(t *testing.T) {
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "plugins")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = writeBytes(tw, "plugins/../../outside.txt", []byte("escape"))
+	_ = writeBytes(tw, ArchiveDataDB, []byte("DB"))
+	_ = tw.Close()
+	_ = gz.Close()
+
+	if _, err := Restore(&buf, dbPath, cfgPath, "", installDir); err == nil {
+		t.Fatal("expected plugin path traversal to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "outside.txt")); err == nil {
+		t.Fatal("plugin archive entry was written outside the install directory")
+	}
+}
+
+func TestRestoreReplacesSymlinkedPluginDir(t *testing.T) {
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "plugins")
+	outsideDir := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(filepath.Join(installDir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(installDir, "pkg", "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = writeBytes(tw, "plugins/pkg/escape/payload.js", []byte("escape"))
+	_ = writeBytes(tw, ArchiveDataDB, []byte("DB"))
+	_ = tw.Close()
+	_ = gz.Close()
+
+	if _, err := Restore(&buf, filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", installDir); err != nil {
+		t.Fatalf("restore should replace symlinked plugin dir safely: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "payload.js")); err == nil {
+		t.Fatal("plugin archive entry was written through a symlink")
+	}
+	got, err := os.ReadFile(filepath.Join(installDir, "pkg", "escape", "payload.js"))
+	if err != nil || string(got) != "escape" {
+		t.Fatalf("expected plugin file extracted inside install dir, got %q err %v", got, err)
+	}
+}
+
+func TestMigrationRoundTripAdoptsSecret(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+
+	// Live hub state (new hub) with a different secret.
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8765\n  secret: new-secret\n  pin_hash: new-hash\ntimezone: Europe/Rome\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("OLDDB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := t.TempDir()
+	srcCfg := filepath.Join(srcDir, "config.yaml")
+	if err := os.WriteFile(srcCfg, []byte("server:\n  port: 8765\n  secret: old-secret\n  pin_hash: old-hash\ntimezone: UTC\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	err := Write(&buf, filepath.Join(srcDir, "doimus.db"), srcCfg, "1.2.3", func(dst string) error {
+		return os.WriteFile(dst, []byte("NEWDB"), 0o600)
+	}, "migration", "passphrase123", "")
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if !isEncrypted(buf.Bytes()) {
+		t.Fatal("expected encrypted archive")
+	}
+	if bytes.Contains(buf.Bytes(), []byte("old-secret")) {
+		t.Fatal("passphrase encryption failed to hide secret")
+	}
+
+	safety, err := Restore(&buf, dbPath, cfgPath, "passphrase123", "")
+	if err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if safety == "" {
+		t.Fatal("expected safety dir")
+	}
+	if got, _ := os.ReadFile(dbPath); string(got) != "NEWDB" {
+		t.Fatalf("database not restored: %q", got)
+	}
+
+	gotCfg, _ := os.ReadFile(cfgPath)
+	var m map[string]any
+	if err := yaml.Unmarshal(gotCfg, &m); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := m["server"].(map[string]any)
+	if server["secret"] != "old-secret" {
+		t.Fatalf("secret not adopted: %v", server["secret"])
+	}
+	if server["pin_hash"] != "old-hash" {
+		t.Fatalf("pin_hash not adopted: %v", server["pin_hash"])
+	}
+	if m["timezone"] != "UTC" {
+		t.Fatalf("archived config not applied: %v", m["timezone"])
+	}
+}
+
+func TestRestoreLegacyEncryptedArchive(t *testing.T) {
+	dir := t.TempDir()
+	srcCfg := filepath.Join(dir, "source-config.yaml")
+	if err := os.WriteFile(srcCfg, []byte("server:\n  secret: old-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var plain bytes.Buffer
+	if err := Write(&plain, filepath.Join(dir, "source.db"), srcCfg, "1.0.0", func(dst string) error {
+		return os.WriteFile(dst, []byte("DB"), 0o600)
+	}, "safe", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := encryptLegacyArchive(plain.Bytes(), "passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(dir, "restored.db")
+	if _, err := Restore(bytes.NewReader(legacy), dbPath, filepath.Join(dir, "restored-config.yaml"), "passphrase", ""); err != nil {
+		t.Fatalf("restore legacy encrypted archive: %v", err)
+	}
+	if got, err := os.ReadFile(dbPath); err != nil || string(got) != "DB" {
+		t.Fatalf("restored database = %q, err = %v", got, err)
+	}
+}
+
+// encryptLegacyArchive mints a v1-format archive for the legacy-decrypt test.
+// The production writer only emits v2; this stays in the test so the compat
+// path is covered without a dead minting function in the package.
+func encryptLegacyArchive(plain []byte, passphrase string) ([]byte, error) {
+	salt := make([]byte, saltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, nonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	ct := gcm.Seal(nil, nonce, plain, nil)
+
+	out := make([]byte, 0, len(encMagic)+saltLen+nonceLen+len(ct))
+	out = append(out, []byte(encMagic)...)
+	out = append(out, salt...)
+	out = append(out, nonce...)
+	out = append(out, ct...)
+	return out, nil
+}
+
+func TestEncryptedArchiveRejectsTampering(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  secret: secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, filepath.Join(dir, "source.db"), cfgPath, "1.0.0", func(dst string) error {
+		return os.WriteFile(dst, []byte("DB"), 0o600)
+	}, "safe", "passphrase", ""); err != nil {
+		t.Fatal(err)
+	}
+	tampered := append([]byte(nil), buf.Bytes()...)
+	tampered[len(tampered)-1] ^= 0xff
+
+	dbPath := filepath.Join(dir, "restored.db")
+	if _, err := Restore(bytes.NewReader(tampered), dbPath, filepath.Join(dir, "restored-config.yaml"), "passphrase", ""); err == nil {
+		t.Fatal("expected tampered encrypted archive to be rejected")
+	}
+	if _, err := os.Stat(dbPath); err == nil {
+		t.Fatal("tampered archive was applied")
+	}
+}
+
+func TestRestoreEncryptedRequiresPassphrase(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := t.TempDir()
+	srcCfg := filepath.Join(srcDir, "config.yaml")
+	if err := os.WriteFile(srcCfg, []byte("server:\n  secret: s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	err := Write(&buf, filepath.Join(srcDir, "doimus.db"), srcCfg, "1.0.0", func(dst string) error {
+		return os.WriteFile(dst, []byte("DB"), 0o600)
+	}, "migration", "pw", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := append([]byte(nil), buf.Bytes()...)
+	dbPath := filepath.Join(dir, "doimus.db")
+	if _, err := Restore(bytes.NewReader(archive), dbPath, filepath.Join(dir, "config.yaml"), "", ""); !errors.Is(err, ErrPassphrase) {
+		t.Fatalf("missing passphrase: err = %v; want ErrPassphrase", err)
+	}
+	if _, err := Restore(bytes.NewReader(archive), dbPath, filepath.Join(dir, "config.yaml"), "wrong", ""); !errors.Is(err, ErrPassphrase) {
+		t.Fatalf("wrong passphrase: err = %v; want ErrPassphrase", err)
+	}
+}

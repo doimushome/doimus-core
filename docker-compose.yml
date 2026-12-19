@@ -1,0 +1,59 @@
+services:
+  backend:
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: dev
+    # Default bridge + published port keeps the backend reachable on the
+    # host's localhost:8765 (macOS Docker). LAN devices are reached through
+    # the container's default route; the plugin unicast-probes the LAN subnet
+    # for discovery (see TapoDiscovery sweep) since broadcasts don't traverse
+    # the bridge. Production runs with `network_mode: host` instead.
+    volumes:
+      - ./backend:/app
+      - doimus-data:/home/doimus/.doimus
+      # Read-only mount of the local monorepo so RegisterLocalPlugins can
+      # symlink locally developed plugin repos (../doimus-*) into the container.
+      - ../:/local-plugins:ro
+    ports:
+      - "8765:8765"
+    # Grant the plugin sandbox the capability it needs for PID/mount namespaces
+    # (CLONE_NEWPID | CLONE_NEWNS). Without this, every plugin reports
+    # "sandbox_isolation_unavailable" and runs unsandboxed.
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      - DOIMUS_ENV=development
+      - DOIMUS_DATA=/home/doimus/.doimus
+      # Enables dev-only auto-registration of local plugins from the mount above.
+      - DOIMUS_LOCAL_PLUGINS=/local-plugins
+      # Log level: any zap level (debug | info | warn | error are the useful ones).
+      # Unset = debug in development, info in production. An unrecognised value
+      # falls back to that same default.
+      - DOIMUS_LOG_LEVEL=debug
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8765/api/v1/system/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # Dev runs at debug level, so cap the json-file logs the same way the two
+    # production compose files do — otherwise they grow unbounded.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Mirrors the production limits. Dev was previously the only service with
+    # no cap at all, which made it strictly more fragile than the board config
+    # it is supposed to stand in for: a runaway plugin could exhaust the host
+    # here while prod would have been killed and restarted. Same values, so a
+    # limit that bites in dev bites on the Pi too.
+    mem_limit: 1g
+    pids_limit: 512
+
+volumes:
+  doimus-data:

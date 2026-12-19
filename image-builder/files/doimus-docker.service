@@ -1,0 +1,32 @@
+[Unit]
+Description=Doimus Hub (Docker)
+After=docker.service doimus-firstboot.service doimus-wifi.service
+Wants=doimus-wifi.service
+
+[Service]
+Type=oneshot
+# Do not consume memory or start the hub until WiFi has been verified. This is
+# evaluated after doimus-wifi.service because of the ordering above.
+ExecCondition=/bin/sh -c 'systemctl is-active --quiet doimus-wifi.service && { test -f /var/lib/doimus-provision/provisioned || test -f /opt/doimus/data/provisioned; }'
+# Logging setup:
+# All output goes to docker.log for readability when remounting SD card.
+# We also write a startup trace to diagnose why the container fails to start.
+StandardOutput=append:/boot/doimus/docker.log
+StandardError=append:/boot/doimus/docker.log
+# Startup diagnostic trace: verify prerequisites before attempting to start Docker
+ExecStartPre=/bin/sh -c 'echo "$(date): Starting doimus-docker.service" >> /boot/doimus/docker.log; echo "$(date): docker binary: $(which docker)" >> /boot/doimus/docker.log; echo "$(date): docker version: $(docker --version 2>&1)" >> /boot/doimus/docker.log; echo "$(date): docker-compose plugin: $(ls /usr/libexec/docker/cli-plugins/docker-compose 2>/dev/null || ls /usr/lib/docker/cli-plugins/docker-compose 2>/dev/null || echo NOT_FOUND)" >> /boot/doimus/docker.log; echo "$(date): docker compose available: $(docker compose version 2>&1)" >> /boot/doimus/docker.log; echo "$(date): compose file exists: $(test -f /opt/doimus/docker-compose.yml && echo YES || echo NO)" >> /boot/doimus/docker.log; echo "$(date): core.tar exists: $(test -f /opt/doimus/doimus-core.tar && echo YES || echo NO)" >> /boot/doimus/docker.log; echo "$(date): data dir exists: $(test -d /opt/doimus/data && echo YES || echo NO)" >> /boot/doimus/docker.log'
+# Load pre-baked Docker image from tarball if present (first boot after provisioning).
+# Retag as the GHCR name so docker compose up does not try to pull from ghcr.io
+# (no auth on-flash; anonymous pulls fail after the registry rate limit).
+ExecStartPre=/bin/sh -c 'if [ -f /opt/doimus/doimus-core.tar ]; then docker load -i /opt/doimus/doimus-core.tar && docker tag doimus-core:local ghcr.io/doimushome/doimus-core:latest && rm -f /opt/doimus/doimus-core.tar; fi'
+# The hub runs as uid 1000 and bind-mounts /opt/doimus/data; Docker does not
+# re-own bind mounts, so heal ownership on every start (also repairs cards
+# flashed before the image builder set it at build time).
+ExecStartPre=/bin/chown -R 1000:1000 /opt/doimus/data
+ExecStart=/usr/bin/docker compose -f /opt/doimus/docker-compose.yml up -d
+ExecStop=/usr/bin/docker compose -f /opt/doimus/docker-compose.yml down
+RemainAfterExit=yes
+WorkingDirectory=/opt/doimus
+
+[Install]
+WantedBy=multi-user.target

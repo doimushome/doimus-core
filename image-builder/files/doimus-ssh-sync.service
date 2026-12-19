@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply the Doimus hub's requested SSH state to the board
+# Reads the hub-recorded toggle (/opt/doimus/data/ssh-desired), starts or
+# stops sshd to match, and writes the outcome back to ssh-active — which is
+# what the app shows. SSH password auth stays as the image configured it;
+# this unit only controls whether sshd is exposed at all.
+After=ssh.service sshd.service
+Wants=ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/doimus-ssh-sync.sh

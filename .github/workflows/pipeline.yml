@@ -1,0 +1,273 @@
+name: Pipeline
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      full: ${{ steps.version.outputs.full }}
+      docker_tag: ${{ steps.version.outputs.docker_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compute version
+        id: version
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          TAG=$(git describe --tags --match 'v*.*.*' --exact-match 2>/dev/null || true)
+          if [ -n "$TAG" ]; then
+            FULL="${TAG#v}"
+          else
+            LATEST_TAG=$(git describe --tags --match 'v*.*.*' --abbrev=0 2>/dev/null || echo "v0.0.0")
+            FULL="${LATEST_TAG#v}-dev+$SHORT_SHA"
+          fi
+          echo "full=$FULL" >> $GITHUB_OUTPUT
+          # Docker tags allow [A-Za-z0-9_.-] only — strip the build metadata '+'.
+          echo "docker_tag=$(printf '%s' "$FULL" | tr '+' '-')" >> $GITHUB_OUTPUT
+
+  backend:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - name: Install sqlite3 headers
+        run: sudo apt-get install -y gcc libsqlite3-dev
+      - uses: docker/setup-buildx-action@v4
+      - name: Build hub with real Needle runtime
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: builder
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            VERSION=${{ needs.version.outputs.full }}
+      - name: Test
+        run: cd backend && go test ./... -timeout 60s
+      - name: Vet
+        run: cd backend && go vet ./...
+      - name: Check go.mod/go.sum drift
+        run: cd backend && go mod tidy && git diff --exit-code go.mod go.sum
+
+  # Hub container image — built and pushed to GHCR on main and tag pushes.
+  # This is the image the disk images pull via docker-compose.prod.yml, so it
+  # must be published for a flashed board to have anything to run.
+  container:
+    needs: [version, backend]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Build the image, start it, and exercise it before anything is
+      # published. Otherwise this job only ever *pushed* an image it had never
+      # run, and the flashed boards pull the `latest` it publishes — so a
+      # Dockerfile that builds cleanly but cannot serve (missing runtime
+      # dependency, unmatchable uid, unwritable data dir) shipped to them.
+      #
+      # Single-arch and `load: true` because the smoke test runs on this
+      # runner; the multi-arch push below reuses this build's cache.
+      - name: Build hub image for smoke test (amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: prod
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            VERSION=${{ needs.version.outputs.full }}
+          tags: doimus-core:local
+      - name: Smoke-test the image
+        env:
+          EXPECT_VERSION: ${{ needs.version.outputs.full }}
+        run: ./scripts/smoke-image.sh doimus-core:local
+      - name: Build and push hub image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: prod
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ needs.version.outputs.full }}
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ needs.version.outputs.docker_tag }}
+            ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+
+  # Shared rootfs build — shared across all targets
+  rootfs:
+    needs: [version, backend]
+    # Build image artifacts only on non-PR events (main pushes, tags, manual
+    # dispatch). Skip on PRs unless specifically requested via label 'build-image'.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-image')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - name: Build doimus-provision (arm64)
+        run: |
+          cd backend
+          GOARCH=arm64 GOOS=linux CGO_ENABLED=0 \
+            go build -ldflags="-s -w -X github.com/doimus/backend/internal/api.Version=${{ needs.version.outputs.full }}" -o ../dist/doimus-provision ./cmd/provision
+      - name: Upload provision binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: doimus-provision
+          path: dist/doimus-provision
+          retention-days: 1
+
+  # Parallel image builds per target
+  image:
+    needs: [version, rootfs]
+    strategy:
+      matrix:
+        target: [rpi, opi]
+      fail-fast: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+      - name: Download provision binary
+        uses: actions/download-artifact@v8
+        with:
+          name: doimus-provision
+          path: dist/
+      - name: Restore permission
+        run: chmod +x dist/doimus-provision
+      - name: Build image-builder Docker image
+        run: docker build -t doimus-image-builder image-builder/
+      - name: Build ${{ matrix.target }} image
+        run: make image-build IMAGE_TARGET=${{ matrix.target }} IMAGE_OUTPUT=doimus-${{ matrix.target }}-iot-${{ needs.version.outputs.full }}.img.zst
+      - name: Fix permissions
+        run: sudo chown -R $USER:$USER dist/ && sudo chmod -R a+r dist/
+      - name: Upload ${{ matrix.target }} image
+        # Non-fatal: only one ~330 MiB board image fits in the 500 MiB free-tier
+        # quota alongside the other target, so the second upload can legitimately
+        # be rejected. The run stays green and the warning is the signal.
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: doimus-${{ matrix.target }}-iot-${{ needs.version.outputs.full }}
+          path: dist/doimus-${{ matrix.target }}-iot-*.img.zst
+          retention-days: 7
+      - name: Upload to release (if tagged)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/doimus-${{ matrix.target }}-iot-*.img.zst
+
+  # Artifact storage is a hard account-wide limit and each image is ~330 MiB, so
+  # dev builds pile up until every upload starts failing with "Artifact storage
+  # quota has been hit". Keep only the newest 2 per target. `always()` so this
+  # still runs — and frees space — on a run whose build already failed on quota.
+  prune-artifacts:
+    needs: [image]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Prune artifacts (keep newest 2 per target)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: "2"
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}/actions/artifacts"
+          # GitHub does not reclaim expired artifacts promptly; delete them first.
+          gh api "${api}?per_page=100" --paginate \
+            --jq '.artifacts[] | select(.expired == true) | .id' \
+          | while read -r id; do
+              gh api -X DELETE "${api}/${id}" >/dev/null \
+                && echo "deleted expired artifact ${id}" \
+                || echo "could not delete artifact ${id}"
+            done
+          gh api "${api}?per_page=100" --paginate \
+            --jq '.artifacts[] | select(.expired == false)
+                  | . as $a
+                  | ($a.name
+                     | if test("-iot-") then sub("-iot-.*$"; "-iot")
+                       elif endswith(".dockerbuild") then "build-cache"
+                       else . end) as $key
+                  | [$key, $a.created_at, ($a.id | tostring)] | @tsv' \
+          | sort -k1,1 -k2,2r \
+          | awk -v keep="$KEEP" -F'\t' '{ if (++seen[$1] > keep) print $3 }' \
+          | while read -r id; do
+              gh api -X DELETE "${api}/${id}" >/dev/null \
+                && echo "deleted artifact ${id}" \
+                || echo "could not delete artifact ${id}"
+            done
+
+  # The embedded catalog (backend/internal/catalog/catalog.json) is a generated
+  # mirror of doimushome/doimus-plugins' plugins.json. It silently drifted once
+  # (19 of 31 plugins), hiding plugins whenever GitHub was unreachable, so this
+  # regenerates it and fails the run on any mismatch.
+  catalog-drift:
+    needs: [version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the plugin registry
+        uses: actions/checkout@v7
+        with:
+          repository: doimushome/doimus-plugins
+          path: doimus-plugins
+          ref: main
+      - name: Regenerate catalog and check for drift
+        run: |
+          make sync-catalog REGISTRY_REPO=doimus-plugins
+          git diff --exit-code backend/internal/catalog/catalog.json
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan for secrets
+        uses: docker://ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+        with:
+          args: dir . --config .gitleaks.toml --redact --exit-code 1 --no-banner

@@ -1,0 +1,28 @@
+# gitleaks configuration — see https://github.com/gitleaks/gitleaks
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Dependencies and build output are not first-party source"
+paths = [
+  '''node_modules''',
+  '''/dist/''',
+  '''/build/''',
+  '''\\.astro/''',
+]
+
+[[rules]]
+id = "generic-api-key"
+  [rules.allowlist]
+  description = "Test fixtures carry synthetic keys and reference-implementation vectors, not real credentials"
+  # Scoped to generic-api-key only: a high-confidence secret in a fixture (a
+  # GitHub token, a private key) still fails the scan, and an unreviewed
+  # generic-api-key match under test/ is the only class this exempts.
+  paths = ['''^test/''']
+  # An allowlisted path is still scanned when the match looks like a real
+  # vendor credential rather than a synthetic vector.
+  stopwords = ["example", "dummy", "fake", "placeholder", "test", "sample"]
+  # False positive: `c.pendingKey = privateKeyB64` assigns the hub's in-memory
+  # keypair buffer variable, not a credential. gitleaks matches allowlist
+  # regexes against the captured value, so this is the identifier only.
+  regexes = ['''^privateKeyB64$''']

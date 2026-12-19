@@ -1,0 +1,24 @@
+root = "."
+tmp_dir = "tmp/air"
+
+[build]
+  cmd = "CGO_ENABLED=1 go build -tags needle_cgo -o tmp/air/doimus ./cmd/doimus"
+  bin = "tmp/air/doimus"
+  full_bin = "tmp/air/doimus"
+  include_ext = ["go", "js", "yaml", "json"]
+  exclude_dir = ["vendor", "testdata", "data", "tmp", "plugins"]
+  delay = 500
+  kill_delay = 500
+  send_interrupt = true
+
+[log]
+  time = true
+
+[color]
+  main = "magenta"
+  watcher = "cyan"
+  build = "yellow"
+  runner = "green"
+
+[misc]
+  clean_on_exit = true

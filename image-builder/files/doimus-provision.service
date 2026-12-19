@@ -1,0 +1,19 @@
+[Unit]
+Description=Doimus WiFi AP Provisioning
+# doimus-wifi.service runs first: it owns the WiFi join (and writes the
+# sentinel on a verified join), so this service's AP-vs-exit decision never
+# races an in-progress join.
+After=local-fs.target systemd-modules-load.service doimus-wifi.service
+Before=doimus-docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/doimus-provision
+# The sentinel path exits 0 (already provisioned) — that must stay dead, not
+# restart every 5s forever. Failures (no wireless interface, HTTP server
+# error) still restart.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

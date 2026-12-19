@@ -1,0 +1,68 @@
+# Backend
+backend/doimus
+backend/doimus-provision
+backend/tmp/
+backend/dist/
+backend/*-cache.json
+backend/data/
+
+# Node
+node_modules/
+backend/plugins/*/node_modules/
+
+# Plugins (developed in-tree, pushed to separate repos)
+/plugin/
+
+# Docker
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+*.swp
+*.swo
+*~
+
+# Temp
+tmp/
+*.log
+*.backup
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.mobileprovision
+*.keystore
+*.jks
+credentials*
+
+# Hub runtime state — sessions, caches and databases written next to the plugin
+*session*.json
+*cache*.json
+# The config holds the JWT secret and the PIN hash, the
+# PIN file holds the master PIN in the clear, and the database holds the whole
+# device graph. `make backup` writes its archive into the repo root.
+config.yaml
+pairing-pin.txt
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+doimus-backup-*.tar.gz
+doimus-backup-*.doimus
+*.tar.gz
+
+# local image build artifacts
+doimus-opi-iot.img
+doimus-opi-iot.img.zst
+*.img
+*.img.zst

@@ -1,0 +1,1192 @@
+package automation
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/doimus/backend/internal/coerce"
+	"github.com/doimus/backend/internal/crypto"
+	"github.com/doimus/backend/internal/registry"
+	"github.com/robfig/cron/v3"
+)
+
+// EventBroadcaster is satisfied by the WebSocket hub.
+type EventBroadcaster interface {
+	Broadcast(event string, data any)
+}
+
+// CommandForwarder forwards a device state write into the owning plugin sandbox
+// so the physical device is actually actuated, and notifies subscribed
+// orchestrators that the hub originated the write. Implemented by *plugin.Manager.
+type CommandForwarder interface {
+	SetValueToDevice(deviceID, key string, value any)
+	BroadcastHubDeviceState(deviceID string, state map[string]any)
+}
+
+// Engine evaluates automation rules and executes their actions.
+type Engine struct {
+	mu        sync.RWMutex
+	rules     map[string]*AutomationRule
+	store     *registry.Store
+	registry  *registry.Registry
+	hub       EventBroadcaster
+	scheduler *cron.Cron
+	log       *slog.Logger
+	timezone  *time.Location
+	// forwarder actuates the owning plugin (guarded by mu; nil = cache only).
+	forwarder CommandForwarder
+	// cronEntries maps rule ID → cron entry ID so we can remove on update/delete.
+	cronEntries map[string]cron.EntryID
+	// cancelFuncs maps rule ID → context.CancelFunc for in-flight rule executions.
+	// Used to interrupt execution when a rule is deleted or disabled.
+	cancelFuncs sync.Map
+	// notifier delivers automation "notify" actions. Wired at startup to the
+	// push relay; nil means notify actions are logged and skipped.
+	notifier func(title, body string)
+	// sunLocation returns the hub's coordinates for sunrise/sunset triggers.
+	// nil or ok=false means sun rules cannot be scheduled (logged and skipped).
+	sunLocation func() (lat, lon float64, ok bool)
+	// sunTimers holds the self-rescheduling timer per sun-triggered rule.
+	sunMu     sync.Mutex
+	sunTimers map[string]*time.Timer
+
+	// rulePrevSatisfied remembers whether a device_state-triggered rule was
+	// satisfied on its last evaluation, so it fires only on a false->true
+	// transition (edge) instead of re-firing on every update while it holds.
+	rulePrevSatisfied map[string]bool
+}
+
+// NewEngine creates and starts the automation engine, loading rules from the store.
+// tz is the hub's default timezone, used for time rules that carry no timezone of
+// their own; a nil location keeps the process-local zone.
+func NewEngine(store *registry.Store, reg *registry.Registry, hub EventBroadcaster, log *slog.Logger, tz *time.Location) (*Engine, error) {
+	e := &Engine{
+		rules:       make(map[string]*AutomationRule),
+		store:       store,
+		registry:    reg,
+		hub:         hub,
+		scheduler:   cron.New(),
+		log:         log,
+		timezone:    time.Local,
+		cronEntries:       make(map[string]cron.EntryID),
+		sunTimers:         make(map[string]*time.Timer),
+		rulePrevSatisfied: make(map[string]bool),
+	}
+	if tz != nil {
+		e.timezone = tz
+	}
+
+	rows, err := store.GetAllAutomationRows()
+	if err != nil {
+		return nil, fmt.Errorf("load automations: %w", err)
+	}
+	for _, row := range rows {
+		rule, err := rowToRule(row)
+		if err != nil {
+			log.Warn("skip corrupt automation", "id", row.ID, "error", err)
+			continue
+		}
+		e.rules[rule.ID] = rule
+		if rule.Enabled && ruleHasSchedule(&rule.When) {
+			var tw *When
+			registry.WalkWhen(&rule.When, func(leaf *When) bool {
+				if leaf.Type == "time" {
+					tw = leaf
+					return true
+				}
+				return false
+			})
+			if tw != nil && strings.TrimSpace(tw.Timezone) == "" && e.defaultTimezoneName() == "" {
+				log.Warn("time automation has no timezone and no hub default is configured; it will fire in the hub's local zone",
+					"id", rule.ID, "name", rule.Name, "hub_timezone", e.TimezoneName())
+			}
+			e.scheduleRule(rule)
+		}
+	}
+
+	e.scheduler.Start()
+	return e, nil
+}
+
+// Stop gracefully stops the automation engine and its cron scheduler.
+func (e *Engine) Stop() {
+	e.scheduler.Stop()
+	e.sunMu.Lock()
+	for id, t := range e.sunTimers {
+		t.Stop()
+		delete(e.sunTimers, id)
+	}
+	e.sunMu.Unlock()
+}
+
+// SetCommandForwarder wires the plugin command path so automation actions reach
+// the physical device. Set once at startup, after the plugin manager exists.
+// Left unset, actions only update the hub's cached state and never command a
+// device.
+func (e *Engine) SetCommandForwarder(f CommandForwarder) {
+	e.mu.Lock()
+	e.forwarder = f
+	e.mu.Unlock()
+}
+
+// SetNotifier wires automation "notify" actions to the push relay. Set once at
+// startup, after the push service exists. Left unset, notify actions are logged
+// and skipped rather than failing the rule.
+func (e *Engine) SetNotifier(f func(title, body string)) {
+	e.mu.Lock()
+	e.notifier = f
+	e.mu.Unlock()
+}
+
+// TimezoneName returns the IANA timezone name configured for the engine, falling
+// back to the process-local zone when none is set.
+func (e *Engine) TimezoneName() string {
+	if name := e.defaultTimezoneName(); name != "" {
+		return name
+	}
+	name, _ := time.Now().Zone()
+	return name
+}
+
+// GetAll returns deep copies of all automation rules.
+// Len returns the number of automation rules (no deep copy).
+func (e *Engine) Len() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return len(e.rules)
+}
+
+func (e *Engine) GetAll() []*AutomationRule {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]*AutomationRule, 0, len(e.rules))
+	for _, r := range e.rules {
+		out = append(out, deepCopyRule(r))
+	}
+	return out
+}
+
+// GetByID returns a deep copy of one rule by ID.
+func (e *Engine) GetByID(id string) (*AutomationRule, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	r, ok := e.rules[id]
+	if !ok {
+		return nil, fmt.Errorf("automation %q not found", id)
+	}
+	return deepCopyRule(r), nil
+}
+
+// Create saves a new rule and registers cron if needed.
+func (e *Engine) Create(rule *AutomationRule) error {
+	if rule.ID == "" {
+		rule.ID = crypto.RandomID()
+	}
+	rule.CreatedAt = time.Now()
+
+	row, err := ruleToRow(rule)
+	if err != nil {
+		return err
+	}
+	if err := e.store.SaveAutomationRow(row); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	e.rules[rule.ID] = rule
+	delete(e.rulePrevSatisfied, rule.ID)
+	e.mu.Unlock()
+
+	if rule.Enabled && ruleHasSchedule(&rule.When) {
+		e.scheduleRule(rule)
+	}
+	return nil
+}
+
+// Update replaces a rule. Cron is rescheduled as needed.
+func (e *Engine) Update(rule *AutomationRule) error {
+	row, err := ruleToRow(rule)
+	if err != nil {
+		return err
+	}
+	if err := e.store.SaveAutomationRow(row); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	var oldEntryID cron.EntryID
+	hasOld := false
+	if entryID, ok := e.cronEntries[rule.ID]; ok {
+		oldEntryID = entryID
+		hasOld = true
+		delete(e.cronEntries, rule.ID)
+	}
+	e.rules[rule.ID] = rule
+	delete(e.rulePrevSatisfied, rule.ID)
+	e.mu.Unlock()
+
+	if hasOld {
+		e.scheduler.Remove(oldEntryID)
+	}
+	// A rule may have had a sun trigger that is being changed or removed.
+	e.cancelSun(rule.ID)
+	if rule.Enabled && ruleHasSchedule(&rule.When) {
+		e.scheduleRule(rule)
+	}
+	return nil
+}
+
+// Delete removes a rule.
+func (e *Engine) Delete(id string) error {
+	e.mu.Lock()
+	if _, ok := e.rules[id]; !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("automation %s not found", id)
+	}
+	var cronEntryID cron.EntryID
+	hasCron := false
+	if entryID, ok := e.cronEntries[id]; ok {
+		cronEntryID = entryID
+		hasCron = true
+		delete(e.cronEntries, id)
+	}
+	delete(e.rules, id)
+	delete(e.rulePrevSatisfied, id)
+	e.mu.Unlock()
+
+	if hasCron {
+		e.scheduler.Remove(cronEntryID)
+	}
+	// Cancel any in-flight execution and any pending sun timer.
+	if cancelVal, ok := e.cancelFuncs.Load(id); ok {
+		cancelVal.(context.CancelFunc)()
+	}
+	e.cancelSun(id)
+	return e.store.DeleteAutomation(id)
+}
+
+// Toggle flips the enabled flag of a rule.
+func (e *Engine) Toggle(id string) (*AutomationRule, error) {
+	e.mu.Lock()
+	rule, ok := e.rules[id]
+	if !ok {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("automation %q not found", id)
+	}
+	rule.Enabled = !rule.Enabled
+	delete(e.rulePrevSatisfied, id)
+	if err := e.store.SetAutomationEnabled(id, rule.Enabled); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+
+	var oldEntryID cron.EntryID
+	hasOld := false
+	if entryID, ok := e.cronEntries[id]; ok {
+		oldEntryID = entryID
+		hasOld = true
+		delete(e.cronEntries, id)
+	}
+
+	// Snapshot the rule while still holding the lock.
+	snapshot := deepCopyRule(rule)
+	e.mu.Unlock()
+
+	if hasOld {
+		e.scheduler.Remove(oldEntryID)
+	}
+	if snapshot.Enabled && ruleHasSchedule(&snapshot.When) {
+		e.scheduleRule(snapshot)
+	} else {
+		// Rule was disabled — cancel any in-flight execution and pending sun timer.
+		if cancelVal, ok := e.cancelFuncs.Load(id); ok {
+			cancelVal.(context.CancelFunc)()
+		}
+		e.cancelSun(id)
+	}
+	return snapshot, nil
+}
+
+// ManualTriggerResult holds the outcome of a manual trigger request.
+type ManualTriggerResult struct {
+	RuleID   string `json:"rule_id"`
+	DryRun   bool   `json:"dry_run"`
+	Executed bool   `json:"executed"`
+}
+
+// ManualTrigger looks up a rule by ID and either evaluates it (dryRun=true)
+// or evaluates and executes it (dryRun=false).
+func (e *Engine) ManualTrigger(id string, dryRun bool) (*ManualTriggerResult, error) {
+	e.mu.RLock()
+	rule, ok := e.rules[id]
+	e.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("automation %q not found", id)
+	}
+
+	if !rule.Enabled {
+		return nil, fmt.Errorf("automation %q is disabled", id)
+	}
+
+	result := &ManualTriggerResult{
+		RuleID:   id,
+		DryRun:   dryRun,
+		Executed: false,
+	}
+
+	if !dryRun {
+		snapshot := deepCopyRule(rule)
+		go e.executeRule(snapshot)
+		result.Executed = true
+	}
+
+	return result, nil
+}
+
+// PruneByDeviceID removes all in-memory rules that reference the given device ID.
+func (e *Engine) PruneByDeviceID(deviceID string) {
+	e.mu.Lock()
+	var toPrune []string
+	for id, rule := range e.rules {
+		if registry.RuleReferencesDevice(rule, deviceID) {
+			toPrune = append(toPrune, id)
+		}
+	}
+	var cronEntriesToRemove []cron.EntryID
+	for _, id := range toPrune {
+		if entryID, ok := e.cronEntries[id]; ok {
+			cronEntriesToRemove = append(cronEntriesToRemove, entryID)
+			delete(e.cronEntries, id)
+		}
+	delete(e.rules, id)
+	delete(e.rulePrevSatisfied, id)
+	}
+	e.mu.Unlock()
+
+	for _, entryID := range cronEntriesToRemove {
+		e.scheduler.Remove(entryID)
+	}
+	for _, id := range toPrune {
+		e.cancelSun(id)
+	}
+}
+
+// whenMatchesDevice checks if a When condition matches the given device for triggering.
+// For leaf conditions, this is the direct/metadata match. For groups, any child must match.
+func (e *Engine) whenMatchesDevice(w *When, deviceID string, changingDevice *registry.Device) bool {
+	if w.IsGroup() {
+		for i := range w.Conditions {
+			if e.whenMatchesDevice(&w.Conditions[i], deviceID, changingDevice) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Leaf device_state condition.
+	if w.Type != "device_state" {
+		return false
+	}
+
+	// Direct device ID match.
+	if w.DeviceID == deviceID {
+		return true
+	}
+
+	// Metadata-based match (DOM-27): DeviceID is empty, but MatchMeta is set.
+	if w.DeviceID == "" && len(w.MatchMeta) > 0 {
+		if changingDevice == nil {
+			return false
+		}
+		if w.DeviceType != "" && string(changingDevice.Type) != w.DeviceType {
+			return false
+		}
+		return metadataMatches(changingDevice.Metadata, w.MatchMeta)
+	}
+
+	return false
+}
+
+// ruleHasAnyTrigger reports whether a rule's trigger contains an "any"-change
+// device_state leaf. Such rules keep their original fire-on-every-update
+// behaviour instead of the rule-level edge gating used for becomes/above/below.
+func ruleHasAnyTrigger(w *When) bool {
+	has := false
+	registry.WalkWhen(w, func(leaf *When) bool {
+		if leaf.Type == "device_state" && leaf.Change == "any" {
+			has = true
+			return true
+		}
+		return false
+	})
+	return has
+}
+
+// EvaluateDeviceChange checks all device_state triggered rules when a device state changes.
+func (e *Engine) EvaluateDeviceChange(deviceID string, newState map[string]any) {
+	e.mu.RLock()
+	var candidates []*AutomationRule
+
+	// Look up the changing device for metadata/type matching (DOM-27).
+	changingDevice, _ := e.registry.GetByID(deviceID)
+
+	for _, r := range e.rules {
+		if !r.Enabled {
+			continue
+		}
+		hasDeviceState := false
+		registry.WalkWhen(&r.When, func(leaf *When) bool {
+			if leaf.Type == "device_state" {
+				hasDeviceState = true
+				return true
+			}
+			return false
+		})
+		if !hasDeviceState {
+			continue
+		}
+
+		if e.whenMatchesDevice(&r.When, deviceID, changingDevice) {
+			candidates = append(candidates, deepCopyRule(r))
+		}
+	}
+	e.mu.RUnlock()
+
+	for _, rule := range candidates {
+		// Live path: no simulated clock (time leaves are not evaluable) and only
+		// the freshly changed device state is available.
+		ctx := &evalContext{
+			deviceID: deviceID,
+			states:   map[string]map[string]any{deviceID: newState},
+		}
+		satisfied := e.evalCondition(&rule.When, ctx) && e.evalConditions(rule.Conditions, ctx)
+
+		// Fire only on a false->true transition of the rule so a threshold
+		// alert (e.g. EV charged to 80%) fires once instead of on every
+		// update while the level still holds. "any"-triggered rules keep
+		// firing on every update, matching their existing semantics.
+		edgeGated := !ruleHasAnyTrigger(&rule.When)
+		fire := satisfied
+		if edgeGated {
+			e.mu.RLock()
+			prev, hasPrev := e.rulePrevSatisfied[rule.ID]
+			e.mu.RUnlock()
+			if hasPrev && prev {
+				fire = false
+			}
+		}
+
+		if fire {
+			snapshot := deepCopyRule(rule)
+			go e.executeRule(snapshot)
+		} else {
+			e.saveAndBroadcastLog(registry.ExecutionLogRow{
+				ID:          crypto.RandomID(),
+				RuleID:      rule.ID,
+				TriggeredAt: time.Now(),
+				Outcome:     "condition_skipped",
+			})
+		}
+
+		if edgeGated {
+			e.mu.Lock()
+			if e.rulePrevSatisfied == nil {
+				e.rulePrevSatisfied = make(map[string]bool)
+			}
+			e.rulePrevSatisfied[rule.ID] = satisfied
+			e.mu.Unlock()
+		}
+	}
+}
+
+// evalContext carries the inputs for evaluating a When tree on the live
+// device-change path.
+type evalContext struct {
+	// deviceID is the device considered to be "changing" for metadata-only
+	// conditions (device_state leaves with an empty DeviceID).
+	deviceID string
+	// states holds the freshly changed device state keyed by device ID.
+	states map[string]map[string]any
+}
+
+// evalCondition reports whether a When node matches in the given context.
+// Time leaves are not evaluable here, so they always report false.
+func (e *Engine) evalCondition(w *When, ctx *evalContext) bool {
+	if w.IsGroup() {
+		return e.evalGroupCondition(w, ctx)
+	}
+	switch w.Type {
+	case "device_state":
+		return e.evalDeviceCondition(w, ctx)
+	default:
+		return false
+	}
+}
+
+// evalConditions reports whether every condition holds (AND). An empty list is
+// satisfied, so a rule with no conditions depends on its trigger alone.
+func (e *Engine) evalConditions(conds []When, ctx *evalContext) bool {
+	for i := range conds {
+		if !e.evalCondition(&conds[i], ctx) {
+			return false
+		}
+	}
+	return true
+}
+
+// evalGroupCondition evaluates a group of conditions with AND/OR logic.
+func (e *Engine) evalGroupCondition(w *When, ctx *evalContext) bool {
+	isOr := w.Operator == "or"
+	if len(w.Conditions) == 0 {
+		return !isOr
+	}
+	matched := !isOr
+	for i := range w.Conditions {
+		child := e.evalCondition(&w.Conditions[i], ctx)
+		if isOr && child {
+			matched = true
+		}
+		if !isOr && !child {
+			matched = false
+		}
+	}
+	return matched
+}
+
+// evalDeviceCondition reports whether a device_state leaf matches the device's
+// freshly changed state.
+func (e *Engine) evalDeviceCondition(w *When, ctx *evalContext) bool {
+	targetID := w.DeviceID
+	if targetID == "" {
+		targetID = ctx.deviceID
+	}
+	if targetID == "" {
+		return false
+	}
+	// Prefer the state captured for this event; fall back to the device's current
+	// state so a condition can reference a device (or key) other than the one that
+	// triggered the rule.
+	state := ctx.states[targetID]
+	if state == nil {
+		device, err := e.registry.GetByID(targetID)
+		if err != nil || device == nil {
+			return false
+		}
+		state = device.State
+	}
+	actualVal, ok := state[w.Key]
+	if !ok {
+		return false
+	}
+
+	switch w.Change {
+	case "any":
+		// any change matches as soon as the key is present
+	case "becomes":
+		if !coerce.Equal(actualVal, w.Value) {
+			return false
+		}
+	case "above":
+		af, aok := coerce.Float(actualVal)
+		bf, bok := coerce.Float(w.Value)
+		if !aok || !bok || af <= bf {
+			return false
+		}
+	case "below":
+		af, aok := coerce.Float(actualVal)
+		bf, bok := coerce.Float(w.Value)
+		if !aok || !bok || af >= bf {
+			return false
+		}
+	default:
+		return false
+	}
+
+	if len(w.MatchMeta) > 0 {
+		device, err := e.registry.GetByID(targetID)
+		if err != nil {
+			e.log.Debug("match_meta lookup failed", "device_id", targetID, "error", err)
+			return false
+		}
+		if !metadataMatches(device.Metadata, w.MatchMeta) {
+			return false
+		}
+	}
+	return true
+}
+
+// saveAndBroadcastLog persists an execution log entry and broadcasts it.
+func (e *Engine) saveAndBroadcastLog(entry registry.ExecutionLogRow) {
+	if err := e.store.SaveExecutionLog(entry); err != nil {
+		e.log.Warn("failed to save execution log", "error", err)
+	}
+	e.hub.Broadcast("automation_log", map[string]any{
+		"rule_id":      entry.RuleID,
+		"triggered_at": entry.TriggeredAt,
+		"outcome":      entry.Outcome,
+		"detail":       entry.Detail,
+	})
+}
+
+// executeRule executes all Then actions for a rule.
+func (e *Engine) executeRule(rule *AutomationRule) {
+	// 5-minute overall timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	e.cancelFuncs.Store(rule.ID, cancel)
+	defer func() {
+		cancel()
+		e.cancelFuncs.Delete(rule.ID)
+	}()
+
+	e.log.Info("automation triggered", "id", rule.ID, "name", rule.Name)
+	e.hub.Broadcast("automation_triggered", map[string]any{
+		"rule_id":   rule.ID,
+		"rule_name": rule.Name,
+	})
+
+	for i, action := range rule.Then {
+		if err := e.executeThenAction(ctx, rule, i, action); err != nil {
+			e.log.Info("automation action cancelled", "id", rule.ID, "action_index", i, "error", err)
+			e.saveAndBroadcastLog(registry.ExecutionLogRow{
+				ID:          crypto.RandomID(),
+				RuleID:      rule.ID,
+				TriggeredAt: time.Now(),
+				Outcome:     "error",
+				Detail:      err.Error(),
+			})
+			return
+		}
+	}
+
+	e.saveAndBroadcastLog(registry.ExecutionLogRow{
+		ID:          crypto.RandomID(),
+		RuleID:      rule.ID,
+		TriggeredAt: time.Now(),
+		Outcome:     "success",
+	})
+}
+
+// resolveActionTargets returns the device IDs a ThenAction applies to — either
+// the explicit DeviceIDs, or every device of DeviceType (filtered by
+// MatchDeviceMeta when set).
+//
+// Virtual devices are excluded from type-wide actions: an intelligence service
+// publishes its status as a virtual sensor/switch/thermostat, and commanding it
+// would fight the service's own control loop (its `on` is the feature switch,
+// not a lamp). A user who really wants to command one can still pick it by id.
+func (e *Engine) resolveActionTargets(action ThenAction) []string {
+	if action.DeviceType == "" {
+		return action.DeviceIDs
+	}
+	var deviceIDs []string
+	for _, d := range e.registry.GetAll() {
+		if d.Type != registry.DeviceType(action.DeviceType) {
+			continue
+		}
+		if isVirtualDevice(d) {
+			continue
+		}
+		if len(action.MatchDeviceMeta) > 0 && !metadataMatches(d.Metadata, action.MatchDeviceMeta) {
+			continue
+		}
+		deviceIDs = append(deviceIDs, d.ID)
+	}
+	return deviceIDs
+}
+
+// isVirtualDevice reports whether a device was published by a plugin as a
+// computed accessory (intelligence services and hub-owned aggregates do this).
+func isVirtualDevice(d *registry.Device) bool {
+	if d.Metadata == nil {
+		return false
+	}
+	virtual, _ := d.Metadata["virtual"].(bool)
+	return virtual
+}
+
+// executeThenAction applies a single ThenAction — either to specific device IDs
+// or to all devices of a given type.
+func (e *Engine) executeThenAction(ctx context.Context, rule *AutomationRule, actionIndex int, action ThenAction) error {
+	// Check for cancellation.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	switch action.Type {
+	case "notify":
+		return e.executeNotify(rule, action)
+	case "report_state":
+		return e.executeReportState(rule, actionIndex, action)
+	case "wait":
+		return e.executeWait(ctx, action)
+	default: // "" or "set_device"
+		return e.executeSetDevice(ctx, rule, actionIndex, action)
+	}
+}
+
+// executeSetDevice writes an action's state to its target devices.
+func (e *Engine) executeSetDevice(ctx context.Context, rule *AutomationRule, actionIndex int, action ThenAction) error {
+	deviceIDs := e.resolveActionTargets(action)
+
+	e.mu.RLock()
+	forwarder := e.forwarder
+	e.mu.RUnlock()
+
+	for _, deviceID := range deviceIDs {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		device, err := e.registry.UpdateState(deviceID, action.State)
+		if err != nil {
+			e.log.Error("automation set_device failed", "error", err)
+			e.hub.Broadcast("automation_error", map[string]any{
+				"rule_id":      rule.ID,
+				"rule_name":    rule.Name,
+				"action_index": actionIndex,
+				"error":        err.Error(),
+			})
+			return err
+		}
+		// UpdateState only touches the hub's cache; push the write into the
+		// owning plugin so the physical device actually moves.
+		if forwarder != nil {
+			for key, value := range action.State {
+				forwarder.SetValueToDevice(deviceID, key, value)
+			}
+			forwarder.BroadcastHubDeviceState(deviceID, action.State)
+		}
+		e.hub.Broadcast("device_updated", device)
+	}
+
+	return nil
+}
+
+// executeNotify delivers a rule's notify action through the configured notifier.
+func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction) error {
+	e.mu.RLock()
+	notifier := e.notifier
+	e.mu.RUnlock()
+
+	title, body := rule.Name, ""
+	if action.Notify != nil {
+		if action.Notify.Title != "" {
+			title = action.Notify.Title
+		}
+		body = action.Notify.Body
+	}
+
+	if notifier == nil {
+		e.log.Warn("automation notify skipped: no notifier configured",
+			"id", rule.ID, "name", rule.Name)
+		return nil
+	}
+	notifier(title, body)
+	return nil
+}
+
+// executeWait pauses the rule, cancelled by the execution context so a deleted
+// or disabled rule does not sit in a timer.
+func (e *Engine) executeWait(ctx context.Context, action ThenAction) error {
+	seconds := 0
+	if action.Wait != nil {
+		seconds = action.Wait.Seconds
+	}
+	if seconds <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// defaultTimezoneName returns the hub's configured default zone, applied to time
+// rules that carry no timezone of their own. It is "" when the process-local zone
+// is used (the historical behaviour).
+func (e *Engine) defaultTimezoneName() string {
+	if e.timezone == nil || e.timezone == time.Local {
+		return ""
+	}
+	return e.timezone.String()
+}
+
+// cronSpecFor resolves a rule's time condition into a cron spec, applying the hub
+// default zone when the rule carries none. The bool is false when there is no
+// schedulable time condition.
+//
+// NOTE: the zone resolved here (rule timezone, else the hub default) is the one
+// any time comparison must use, not the process-local zone.
+func (e *Engine) cronSpecFor(w *When) (string, bool) {
+	var tw *When
+	registry.WalkWhen(w, func(leaf *When) bool {
+		if leaf.Type == "time" {
+			tw = leaf
+			return true
+		}
+		return false
+	})
+	if tw == nil || tw.Time == "" {
+		return "", false
+	}
+	spec := *tw
+	if strings.TrimSpace(spec.Timezone) == "" {
+		spec.Timezone = e.defaultTimezoneName()
+	}
+	return whenToCron(spec), true
+}
+
+// scheduleRule registers whatever the trigger needs: a cron job for a time
+// trigger, a self-rescheduling timer for a sunrise/sunset trigger, or both.
+// Must NOT be called with e.mu held.
+func (e *Engine) scheduleRule(rule *AutomationRule) {
+	hasTime := false
+	registry.WalkWhen(&rule.When, func(leaf *When) bool {
+		if leaf.Type == "time" {
+			hasTime = true
+			return true
+		}
+		return false
+	})
+	if hasTime {
+		e.scheduleCronRule(rule)
+	}
+	hasSun := false
+	registry.WalkWhen(&rule.When, func(leaf *When) bool {
+		if leaf.Type == "sunrise" || leaf.Type == "sunset" {
+			hasSun = true
+			return true
+		}
+		return false
+	})
+	if hasSun {
+		e.scheduleSunRule(rule)
+	}
+}
+
+// scheduleCronRule adds a cron job for a time-based rule. For groups with time
+// children, schedules the first time child found.
+func (e *Engine) scheduleCronRule(rule *AutomationRule) {
+	cronExpr, ok := e.cronSpecFor(&rule.When)
+	if !ok {
+		return
+	}
+	ruleID := rule.ID
+
+	entryID, err := e.scheduler.AddFunc(cronExpr, func() {
+		// Look up the current rule at fire time instead of using a captured
+		// pointer that could be stale after Update().
+		e.mu.RLock()
+		current, ok := e.rules[ruleID]
+		if !ok || !current.Enabled {
+			e.mu.RUnlock()
+			return
+		}
+		snap := deepCopyRule(current)
+		e.mu.RUnlock()
+
+		// The trigger fired on schedule; the rule still runs only when every
+		// condition holds at fire time.
+		if e.evalConditions(snap.Conditions, &evalContext{}) {
+			e.executeRule(snap)
+		} else {
+			e.saveAndBroadcastLog(registry.ExecutionLogRow{
+				ID:          crypto.RandomID(),
+				RuleID:      snap.ID,
+				TriggeredAt: time.Now(),
+				Outcome:     "condition_skipped",
+			})
+		}
+	})
+	if err != nil {
+		e.log.Error("failed to schedule cron rule", "id", ruleID, "error", err)
+		return
+	}
+	e.mu.Lock()
+	e.cronEntries[ruleID] = entryID
+	e.mu.Unlock()
+}
+
+// SetSunLocationProvider wires how the engine learns the hub's coordinates for
+// sunrise/sunset triggers. Set once at startup.
+func (e *Engine) SetSunLocationProvider(f func() (lat, lon float64, ok bool)) {
+	e.mu.Lock()
+	e.sunLocation = f
+	e.mu.Unlock()
+}
+
+// ruleHasSchedule reports whether a When needs scheduling (time or sun).
+func ruleHasSchedule(w *When) bool {
+	hasTime := false
+	registry.WalkWhen(w, func(leaf *When) bool {
+		if leaf.Type == "time" {
+			hasTime = true
+			return true
+		}
+		return false
+	})
+	if hasTime {
+		return true
+	}
+	hasSun := false
+	registry.WalkWhen(w, func(leaf *When) bool {
+		if leaf.Type == "sunrise" || leaf.Type == "sunset" {
+			hasSun = true
+			return true
+		}
+		return false
+	})
+	return hasSun
+}
+
+// scheduleSunRule (re)arms a rule's sunrise/sunset timer.
+func (e *Engine) scheduleSunRule(rule *AutomationRule) {
+	var sunWhen *When
+	registry.WalkWhen(&rule.When, func(leaf *When) bool {
+		if leaf.Type == "sunrise" || leaf.Type == "sunset" {
+			sunWhen = leaf
+			return true
+		}
+		return false
+	})
+	if sunWhen == nil {
+		return
+	}
+	e.cancelSun(rule.ID)
+	e.scheduleNextSun(rule.ID, *sunWhen)
+}
+
+// scheduleNextSun arms a one-shot timer for the next occurrence and re-arms it
+// after each fire. Sun times drift daily, so a fixed cron cannot express them.
+func (e *Engine) scheduleNextSun(ruleID string, sunWhen When) {
+	e.mu.RLock()
+	provider := e.sunLocation
+	tz := e.timezone
+	e.mu.RUnlock()
+
+	if provider == nil {
+		e.log.Warn("sun automation skipped: no hub location configured", "id", ruleID)
+		return
+	}
+	lat, lon, ok := provider()
+	if !ok {
+		e.log.Warn("sun automation skipped: hub coordinates unavailable", "id", ruleID)
+		return
+	}
+
+	next, ok := nextSunEvent(time.Now(), lat, lon, sunWhen, tz)
+	if !ok {
+		// Polar day/night: nothing today. Retry later without executing.
+		e.sunMu.Lock()
+		if old, exists := e.sunTimers[ruleID]; exists {
+			old.Stop()
+		}
+		e.sunTimers[ruleID] = time.AfterFunc(6*time.Hour, func() { e.scheduleNextSun(ruleID, sunWhen) })
+		e.sunMu.Unlock()
+		return
+	}
+
+	delay := time.Until(next)
+	if delay < 0 {
+		delay = 0
+	}
+	timer := time.AfterFunc(delay, func() {
+		e.mu.RLock()
+		current, exists := e.rules[ruleID]
+		if !exists || !current.Enabled {
+			e.mu.RUnlock()
+			return
+		}
+		snap := deepCopyRule(current)
+		e.mu.RUnlock()
+
+		if e.evalConditions(snap.Conditions, &evalContext{}) {
+			e.executeRule(snap)
+		} else {
+			e.saveAndBroadcastLog(registry.ExecutionLogRow{
+				ID:          crypto.RandomID(),
+				RuleID:      snap.ID,
+				TriggeredAt: time.Now(),
+				Outcome:     "condition_skipped",
+			})
+		}
+		e.scheduleNextSun(ruleID, sunWhen)
+	})
+
+	e.sunMu.Lock()
+	if e.sunTimers == nil {
+		e.sunTimers = make(map[string]*time.Timer)
+	}
+	if old, exists := e.sunTimers[ruleID]; exists {
+		old.Stop()
+	}
+	e.sunTimers[ruleID] = timer
+	e.sunMu.Unlock()
+}
+
+// cancelSun stops any pending sun timer for a rule.
+func (e *Engine) cancelSun(ruleID string) {
+	e.sunMu.Lock()
+	defer e.sunMu.Unlock()
+	if t, ok := e.sunTimers[ruleID]; ok {
+		t.Stop()
+		delete(e.sunTimers, ruleID)
+	}
+}
+
+func whenToCron(w When) string {
+	parts := strings.SplitN(w.Time, ":", 2)
+	hour := "0"
+	minute := "0"
+	if len(parts) == 2 {
+		hour = parts[0]
+		minute = parts[1]
+	}
+
+	// Strip leading zeros for cron (cron accepts both, but use plain numbers).
+	h, _ := strconv.Atoi(hour)
+	m, _ := strconv.Atoi(minute)
+
+	dow := "*"
+	if len(w.Days) > 0 && len(w.Days) < 7 {
+		dayToCron := map[string]string{
+			"sun": "0", "mon": "1", "tue": "2", "wed": "3",
+			"thu": "4", "fri": "5", "sat": "6",
+		}
+		var cronDays []string
+		for _, d := range w.Days {
+			if c, ok := dayToCron[d]; ok {
+				cronDays = append(cronDays, c)
+			}
+		}
+		if len(cronDays) > 0 {
+			dow = strings.Join(cronDays, ",")
+		}
+	}
+
+	// Prefix the schedule with the rule's timezone when set so cron interprets the
+	// wall-clock time in the phone's zone rather than the hub's (container) zone.
+	// An empty timezone keeps the hub-local behaviour.
+	expr := fmt.Sprintf("%d %d * * %s", m, h, dow)
+	if tz := strings.TrimSpace(w.Timezone); tz != "" {
+		expr = "CRON_TZ=" + tz + " " + expr
+	}
+	return expr
+}
+
+// ----- serialization helpers -----
+
+func ruleToRow(rule *AutomationRule) (registry.AutomationRow, error) {
+	data, err := json.Marshal(rule)
+	if err != nil {
+		return registry.AutomationRow{}, err
+	}
+	return registry.AutomationRow{
+		ID:        rule.ID,
+		Name:      rule.Name,
+		Enabled:   rule.Enabled,
+		Data:      string(data),
+		CreatedAt: rule.CreatedAt,
+	}, nil
+}
+
+func rowToRule(row registry.AutomationRow) (*AutomationRule, error) {
+	var rule AutomationRule
+	if err := json.Unmarshal([]byte(row.Data), &rule); err != nil {
+		return nil, err
+	}
+	// The enabled column is authoritative: Toggle only writes the column, so the
+	// JSON blob can be stale. Without this, a toggle is lost on the next restart.
+	rule.Enabled = row.Enabled
+	return &rule, nil
+}
+
+// ----- deep-copy helper -----
+
+// deepCopyRule creates a deep copy of an AutomationRule so that callers
+// cannot mutate the engine's internal state.
+//
+// The copy is a round-trip through the rule's own Marshal/Unmarshal, which is
+// lossless for the shapes the engine holds: a rule is JSON from the database
+// and from the API all the way, and When's custom marshaling preserves both
+// leaf conditions and groups. It also copies the report payload, which the
+// hand-written copy shared with the original.
+//
+// A field added to the rule without a JSON tag would not survive the
+// round-trip; every field of AutomationRule, When and ThenAction carries one.
+func deepCopyRule(r *AutomationRule) *AutomationRule {
+	if r == nil {
+		return nil
+	}
+	cp := &AutomationRule{}
+	data, err := json.Marshal(r)
+	if err == nil {
+		err = json.Unmarshal(data, cp)
+	}
+	if err != nil {
+		// Unreachable for the rules the engine holds; fall back to a shallow
+		// copy rather than dropping the rule altogether.
+		shallow := *r
+		return &shallow
+	}
+	if cp.Then == nil {
+		// "then" has no omitempty, so a nil slice would reach the client as
+		// null instead of an empty list.
+		cp.Then = []ThenAction{}
+	}
+	return cp
+}
+
+// ----- comparison helpers -----
+
+// metadataMatches checks that all key-value pairs in want match the device metadata.
+func metadataMatches(meta, want map[string]any) bool {
+	if len(want) == 0 {
+		return true
+	}
+	for k, v := range want {
+		if !metadataValuesEqual(meta[k], v) {
+			return false
+		}
+	}
+	return true
+}
+
+// metadataValuesEqual compares metadata values without panicking on maps or
+// slices. The app stores user tags as strings ("true"), while automation rules
+// parse the same text as booleans or numbers, so scalars are compared by their
+// printed form as a fallback.
+func metadataValuesEqual(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	aj, aErr := json.Marshal(a)
+	bj, bErr := json.Marshal(b)
+	if aErr == nil && bErr == nil && string(aj) == string(bj) {
+		return true
+	}
+	switch a.(type) {
+	case map[string]any, []any:
+		return false
+	}
+	switch b.(type) {
+	case map[string]any, []any:
+		return false
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
+}

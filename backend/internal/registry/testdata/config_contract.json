@@ -1,0 +1,104 @@
+{
+  "fixtures": [
+    {
+      "name": "flat-minimal",
+      "schema": {
+        "schema": {
+          "host": { "type": "string", "title": "Host", "required": true },
+          "token": { "type": "string", "title": "Token", "format": "password" }
+        }
+      }
+    },
+    {
+      "name": "nested-guided",
+      "schema": {
+        "schema": {
+          "type": "object",
+          "groups": {
+            "account": { "title": "Your account", "description": "From the vendor app." }
+          },
+          "properties": {
+            "mode": {
+              "type": "string",
+              "title": "Mode",
+              "default": "auto",
+              "oneOf": [
+                { "title": "Automatic", "enum": ["auto"] },
+                { "title": "Manual", "enum": ["manual"] }
+              ]
+            },
+            "ip": {
+              "type": "string",
+              "title": "IP address",
+              "group": "account",
+              "showWhen": { "field": "mode", "equals": "manual" },
+              "discover": { "action": "discover", "params": {}, "valueKey": "ip", "labelKey": "name" },
+              "helpUrl": "https://example.com/find-ip"
+            },
+            "poll": {
+              "type": "integer",
+              "title": "Poll interval",
+              "default": 30,
+              "minimum": 5,
+              "maximum": 600,
+              "advanced": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "array-of-objects",
+      "schema": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "cameras": {
+              "type": "array",
+              "title": "Cameras",
+              "add": "Add camera",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string", "title": "Name", "required": true },
+                  "password": { "type": "string", "title": "Password", "format": "password" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "web-auth-capture",
+      "schema": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "signIn": {
+              "type": "web_auth_capture",
+              "title": "Sign in",
+              "url": "https://example.com/login",
+              "successUrlContains": "example.com/success",
+              "extractScript": "return null",
+              "buttonLabel": "Sign in",
+              "doneLabel": "Signed in"
+            },
+            "token": { "type": "secret", "title": "Token", "advanced": true }
+          }
+        }
+      }
+    },
+    {
+      "name": "oauth",
+      "schema": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "authenticate": { "type": "oauth_url", "title": "Authenticate" }
+          }
+        }
+      }
+    }
+  ]
+}

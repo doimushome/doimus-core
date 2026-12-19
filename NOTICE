@@ -1,0 +1,26 @@
+doimus-core
+Copyright 2026 Matteo Crippa
+
+This product includes software originally developed by third parties.
+
+------------------------------------------------------------------------------
+
+NOAA Solar Calculator
+https://gml.noaa.gov/grad/solcalc/
+Licence: Public domain (US Government work)
+Source:  backend/internal/weather/sun.go
+
+Modified for Doimus:
+Solar position algorithms reimplemented in Go. The NOAA work is in the public domain, so no licence copy ships with this repository.
+
+------------------------------------------------------------------------------
+
+Cactus Engine 4.1.4 and Needle 3
+https://huggingface.co/Cactus-Compute/cactus
+https://huggingface.co/Cactus-Compute/needle3
+Licence: Apache-2.0
+
+The hub statically links the Cactus native runtime and downloads the Needle 3
+model weights from Hugging Face. The Cactus release and model use the Apache
+License 2.0; a copy is included in LICENSE.md.
+

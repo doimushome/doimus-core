@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodically reconcile Doimus board SSH state
+# Fallback for the path-based trigger (doimus-ssh-sync.path), which relies on
+# inotify and may not fire when ssh-desired is written through a Docker bind
+# mount. Polls every few seconds so a toggle is honoured even in that case.
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=5s
+Unit=doimus-ssh-sync.service
+
+[Install]
+WantedBy=timers.target
