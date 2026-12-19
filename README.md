@@ -1,6 +1,6 @@
 # Doimus
 
-**Local-first smart home platform** — runs on a Raspberry Pi or Orange Pi Zero 2W in your home.
+**Local-first smart home platform** — runs on your own hardware: any Linux box, bare metal or in Docker, plus a board image for a Raspberry Pi or Orange Pi.
 No cloud account and no telemetry — the hub and the app talk directly over your LAN. The hub and app are free for up to 10 accessories; an optional plan bought in the mobile app unlocks unlimited accessories and covers the project's running costs. The optional push-notification relay (`push.doimus.com`) is off by default. The built-in AI downloads its model once from Hugging Face; prompts and device data stay on the hub.
 
 ---
