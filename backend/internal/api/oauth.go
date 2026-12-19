@@ -55,6 +55,9 @@ func (os *oauthState) cleanupLoop() {
 }
 
 func (os *oauthState) generateState(pluginID string) string {
+	// Fiber's query/param strings may point into the reusable request buffer;
+	// the state entry outlives the request, so own a copy.
+	pluginID = strings.Clone(pluginID)
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return ""
@@ -382,7 +385,7 @@ func getOAuthStatusHandler(mgr *plugin.Manager, store *registry.Store) fiber.Han
 // A plugin with no setup flow, one that is not running, or one that does not
 // answer is simply not linked.
 func setupLinked(mgr *plugin.Manager, pluginID string) bool {
-	setup, err := mgr.GetPluginSetup(pluginID)
+	setup, err := resolvePluginSetup(mgr, pluginID)
 	if err != nil {
 		return false
 	}

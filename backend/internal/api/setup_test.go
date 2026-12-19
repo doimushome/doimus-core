@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/gofiber/fiber/v2"
@@ -141,6 +142,126 @@ func TestSetupPageWithoutSetupFlow(t *testing.T) {
 	}
 }
 
+// Fiber's c.Params / c.Query return strings backed by the reusable request
+// buffer: the next request can overwrite them. The token store outlives a
+// request, so it must own copies of everything it keeps — the plugin id, the
+// token key re-used by bindFlow/bindExtra, and the bound action names.
+func TestSetupTokensOwnRequestBackedStrings(t *testing.T) {
+	tokens := newSetupTokens()
+
+	pluginBuf := []byte("plugin-1234567890")
+	pluginID := unsafe.String(&pluginBuf[0], len(pluginBuf))
+	token, err := tokens.issue(pluginID)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+
+	tokenBuf := []byte(token)
+	aliasedToken := unsafe.String(&tokenBuf[0], len(tokenBuf))
+	startBuf := []byte("test.sharing.start")
+	aliasedStart := unsafe.String(&startBuf[0], len(startBuf))
+	tokens.bindFlow(aliasedToken, aliasedStart, "test.sharing.status")
+	tokens.bindExtra(aliasedToken, []string{"test.code"})
+
+	// The next request reuses the buffer those strings pointed into.
+	for i := range pluginBuf {
+		pluginBuf[i] = 'X'
+	}
+	for i := range tokenBuf {
+		tokenBuf[i] = '0'
+	}
+	for i := range startBuf {
+		startBuf[i] = 'Y'
+	}
+
+	gotPlugin, ok := tokens.lookup(token)
+	if !ok {
+		t.Fatal("the token must still resolve after the request buffer was reused")
+	}
+	if gotPlugin != "plugin-1234567890" {
+		t.Fatalf("plugin id = %q; want it copied at issue time", gotPlugin)
+	}
+	start, status := tokens.flowFor(token)
+	if start != "test.sharing.start" || status != "test.sharing.status" {
+		t.Fatalf("flow = (%q, %q); want the bound pair copied", start, status)
+	}
+	if extra := tokens.extraFor(token); len(extra) != 1 || extra[0] != "test.code" {
+		t.Fatalf("extra actions = %v; want [test.code]", extra)
+	}
+}
+
+// registerWebLoginPlugin installs a local plugin whose setup flow is a
+// web_login schema field (the reusable credential sign-in), alongside the
+// manifest action the app's action card runs. Returns the plugin id.
+func registerWebLoginPlugin(t *testing.T, mgr *plugin.Manager) string {
+	t.Helper()
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "test-weblogin")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	manifest := `{"version":"1.0.0","doimus":{"type":"native",` +
+		`"actions":[{"name":"test.login","label":"Sign in","scope":"plugin"}]}}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "package.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write package.json: %v", err)
+	}
+	schema := `{"schema":{"signIn":{"type":"web_login","title":"Sign in",` +
+		`"action":"test.login","codeAction":"test.loginCode","statusAction":"test.status",` +
+		`"fields":[{"name":"email","label":"E-mail","type":"text"}]}}}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "config.schema.json"), []byte(schema), 0o644); err != nil {
+		t.Fatalf("write config.schema.json: %v", err)
+	}
+	registered, err := mgr.RegisterLocalPlugins(root)
+	if err != nil {
+		t.Fatalf("RegisterLocalPlugins: %v", err)
+	}
+	if registered != 1 {
+		t.Fatalf("registered %d plugins; want 1", registered)
+	}
+	plugins := mgr.GetAll()
+	if len(plugins) != 1 {
+		t.Fatalf("manager holds %d plugins; want 1", len(plugins))
+	}
+	return plugins[0].ID
+}
+
+// When the app names the web_login flow's own action (?action=test.login), the
+// page keeps the flow's declared status action instead of deriving
+// "test.login.status" from the link-flow convention.
+func TestSetupPageKeepsWebLoginPairWhenActionNamed(t *testing.T) {
+	mgr := newTestManager(t)
+	pluginID := registerWebLoginPlugin(t, mgr)
+	tokens := newSetupTokens()
+	token, err := tokens.issue(pluginID)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+
+	app := fiber.New()
+	app.Get("/api/v1/auth/setup/:token", setupPageHandler(tokens, mgr, slog.New(slog.DiscardHandler)))
+
+	resp := doRequest(t, app, http.MethodGet,
+		"/api/v1/auth/setup/"+token+"?action=test.login", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: got %d want 200", resp.StatusCode)
+	}
+	body := respBody(t, resp)
+	for _, want := range []string{
+		`const START = "test.login"`,
+		`const STATUS = "test.status"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page must keep the web_login pair; missing %s", want)
+		}
+	}
+	if strings.Contains(body, "test.login.status") {
+		t.Error("page must not derive a status action the plugin does not declare")
+	}
+	if start, status := tokens.flowFor(token); start != "test.login" || status != "test.status" {
+		t.Errorf("bound flow = (%q, %q); want (test.login, test.status)", start, status)
+	}
+}
+
 // A setup flow that declares no Param needs no input: the page must skip the
 // form and start the link on its own, and must render the app hand-off.
 func TestRenderSetupPageAutoStartsWithoutParam(t *testing.T) {
@@ -238,6 +359,32 @@ func TestRenderSetupPageRecoversFromExpiredLinkAndRefreshesRetryQR(t *testing.T)
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("setup page is missing recovery behavior %q", want)
+		}
+	}
+}
+
+// The credential form shows an in-button spinner while the sign-in request is
+// in flight, and the two-step code step is spaced away from the button above.
+func TestRenderSetupPageButtonSpinnerAndCodeSpacing(t *testing.T) {
+	page, err := renderSetupPage(setupPageData{
+		Title:        "X",
+		Token:        "tok",
+		StartAction:  "s",
+		StatusAction: "st",
+		Fields:       []plugin.SetupField{{Name: "email", Type: "text"}},
+		CodeAction:   "c",
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for _, want := range []string{
+		".btn-spinner",
+		`setBusy(btn, true)`,
+		`setBusy(btn, false)`,
+		`#codeForm { margin-top:`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("setup page is missing %q", want)
 		}
 	}
 }

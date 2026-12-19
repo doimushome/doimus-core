@@ -7,6 +7,7 @@ import (
 	"errors"
 	"html/template"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,9 @@ func newSetupTokens() *setupTokens {
 }
 
 func (s *setupTokens) issue(pluginID string) (string, error) {
+	// Callers pass Fiber values that point into the reusable request buffer;
+	// the store outlives the request, so own a copy.
+	pluginID = strings.Clone(pluginID)
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -134,6 +138,12 @@ func (s *setupTokens) lookup(token string) (string, bool) {
 // loads, so one token still authorises exactly two actions — the
 // ones for the flow the user actually started.
 func (s *setupTokens) bindFlow(token, startAction, statusAction string) bool {
+	// Copy before taking the lock: these strings can point into Fiber's
+	// reusable request buffer, and storing them (re-keying the map with token)
+	// would let the next request silently rewrite the entry.
+	token = strings.Clone(token)
+	startAction = strings.Clone(startAction)
+	statusAction = strings.Clone(statusAction)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tokens[token]
@@ -161,6 +171,12 @@ func (s *setupTokens) flowFor(token string) (string, string) {
 // bindExtra records additional actions (a form mode's code step) the token
 // may drive, alongside its bound (start, status) pair.
 func (s *setupTokens) bindExtra(token string, actions []string) bool {
+	// Own copies: see bindFlow.
+	token = strings.Clone(token)
+	actions = slices.Clone(actions)
+	for i := range actions {
+		actions[i] = strings.Clone(actions[i])
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tokens[token]
@@ -231,6 +247,19 @@ func requestedFlow(mgr *plugin.Manager, pluginID, action string) (string, string
 	return "", "", false
 }
 
+// resolvePluginSetup returns a plugin's setup flow: the manifest's doimus.setup
+// block, or the reusable web_login schema field when the manifest declares none.
+func resolvePluginSetup(mgr *plugin.Manager, pluginID string) (*plugin.PluginSetup, error) {
+	setup, err := mgr.GetPluginSetup(pluginID)
+	if err == nil {
+		return setup, nil
+	}
+	if flow, ferr := mgr.WebLoginFlow(pluginID); ferr == nil && flow != nil {
+		return flow, nil
+	}
+	return nil, err
+}
+
 // setupPageHandler serves the setup page itself.
 // GET /api/v1/auth/setup/:token[?action=<name>]
 func setupPageHandler(tokens *setupTokens, mgr *plugin.Manager, log *slog.Logger) fiber.Handler {
@@ -242,16 +271,10 @@ func setupPageHandler(tokens *setupTokens, mgr *plugin.Manager, log *slog.Logger
 				SendString("This setup link has expired. Open the plugin in the app and try again.")
 		}
 
-		setup, err := mgr.GetPluginSetup(pluginID)
+		setup, err := resolvePluginSetup(mgr, pluginID)
 		if err != nil {
-			// Reusable credential sign-in: a web_login schema field declares
-			// its own flow when the manifest has no setup block.
-			if flow, ferr := mgr.WebLoginFlow(pluginID); ferr == nil && flow != nil {
-				setup = flow
-			} else {
-				return c.Status(fiber.StatusNotFound).
-					SendString("This plugin has no setup flow. Configure it in the app instead.")
-			}
+			return c.Status(fiber.StatusNotFound).
+				SendString("This plugin has no setup flow. Configure it in the app instead.")
 		}
 
 		// The app can ask for a specific flow with ?action= — e.g. the
@@ -266,6 +289,14 @@ func setupPageHandler(tokens *setupTokens, mgr *plugin.Manager, log *slog.Logger
 			if !valid {
 				return c.Status(fiber.StatusBadRequest).
 					SendString("This plugin declares no setup action \"" + action + "\".")
+			}
+			// A flow that declares its own pair (a web_login field's action and
+			// statusAction) keeps it when the app names that same action. The
+			// "<base>.start" / "<base>.status" convention only fits the link
+			// flows, and deriving it here would point the page at an action
+			// the plugin does not have (e.g. "roborock.login.status").
+			if action == setup.StartAction {
+				status = setup.StatusAction
 			}
 			startAction, statusAction = start, status
 			tokens.bindFlow(token, startAction, statusAction)
@@ -320,13 +351,9 @@ func setupActionHandler(tokens *setupTokens, mgr *plugin.Manager, log *slog.Logg
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "setup link expired"})
 		}
 
-		setup, err := mgr.GetPluginSetup(pluginID)
+		setup, err := resolvePluginSetup(mgr, pluginID)
 		if err != nil {
-			if flow, ferr := mgr.WebLoginFlow(pluginID); ferr == nil && flow != nil {
-				setup = flow
-			} else {
-				return notFound(c, "plugin has no setup flow")
-			}
+			return notFound(c, "plugin has no setup flow")
 		}
 
 		var req struct {
@@ -381,7 +408,7 @@ func setupQRHandler(tokens *setupTokens, mgr *plugin.Manager, log *slog.Logger) 
 			return c.Status(fiber.StatusUnauthorized).SendString("setup link expired")
 		}
 
-		setup, err := mgr.GetPluginSetup(pluginID)
+		setup, err := resolvePluginSetup(mgr, pluginID)
 		if err != nil {
 			return notFound(c, "plugin has no setup flow")
 		}
@@ -484,6 +511,10 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
   button { width:100%; font-size:17px; font-weight:600; padding:16px; min-height:56px;
            border-radius:14px; border:0; background:#e11d74; color:#fff; cursor:pointer; }
   button:disabled { opacity:.55; }
+  .btn-spinner { display:inline-block; width:18px; height:18px; margin-right:10px; vertical-align:-3px;
+                 border-radius:50%; border:2.5px solid rgba(255,255,255,.35); border-top-color:#fff;
+                 animation:spin .9s linear infinite; }
+  #codeForm { margin-top:28px; }
   input { width:100%; font-size:18px; padding:15px; border-radius:14px;
           border:1px solid #2a2a33; background:#141419; color:#f5f5f7; margin-bottom:12px; }
   .quiet { margin:18px 0 0; font-size:15px; }
@@ -500,7 +531,7 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
   .spinner { width:34px; height:34px; margin:6px auto 0; border-radius:50%;
              border:3px solid #2a2a33; border-top-color:#e11d74; animation:spin 1s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .spinner { animation:none; } }
+  @media (prefers-reduced-motion: reduce) { .spinner, .btn-spinner { animation:none; } }
   .check { font-size:44px; line-height:1; color:#3ddc97; margin:4px 0 10px; }
   .muted { color:#a1a1aa; font-size:15px; margin:14px 0 0; }
 </style>
@@ -772,13 +803,27 @@ function loginDone() {
   if (!poll) poll = setInterval(pollStatus, 2000);
   pollStatus();
 }
+// Show an in-button spinner while the sign-in request is in flight.
+function setBusy(btn, busy) {
+  if (!btn) return;
+  btn.disabled = busy;
+  var sp = btn.querySelector('.btn-spinner');
+  if (busy && !sp) {
+    sp = document.createElement('span');
+    sp.className = 'btn-spinner';
+    sp.setAttribute('aria-hidden', 'true');
+    btn.insertBefore(sp, btn.firstChild);
+  } else if (!busy && sp) {
+    sp.remove();
+  }
+}
 var loginForm = document.getElementById('loginForm');
 if (loginForm) {
   loginForm.addEventListener('submit', async function (ev) {
     ev.preventDefault();
     var btn = document.getElementById('loginGo');
     var hint = document.getElementById('loginHint');
-    btn.disabled = true;
+    setBusy(btn, true);
     hint.textContent = '';
     try {
       var res = await call(START, formValues(loginForm));
@@ -794,7 +839,7 @@ if (loginForm) {
     } catch (e) {
       hint.textContent = e && e.message ? e.message : 'Could not sign in. Please try again.';
     }
-    btn.disabled = false;
+    setBusy(btn, false);
   });
 }
 var codeForm = document.getElementById('codeForm');
@@ -803,7 +848,7 @@ if (codeForm) {
     ev.preventDefault();
     var btn = document.getElementById('codeGo');
     var hint = document.getElementById('loginHint');
-    btn.disabled = true;
+    setBusy(btn, true);
     hint.textContent = '';
     try {
       var res = await call(CODE_ACTION, { code: document.getElementById('f-code').value.trim() });
@@ -817,7 +862,7 @@ if (codeForm) {
     } catch (e) {
       hint.textContent = e && e.message ? e.message : 'Could not sign in. Please try again.';
     }
-    btn.disabled = false;
+    setBusy(btn, false);
   });
 }
 
