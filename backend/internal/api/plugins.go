@@ -55,6 +55,13 @@ func (h *pluginsHandler) listPlugins(c *fiber.Ctx) error {
 	return ok(c, plugins)
 }
 
+// checkPluginUpdates reports, per installed plugin, whether its repository's
+// default-branch HEAD has moved past the installed commit.
+// GET /api/v1/plugins/updates
+func (h *pluginsHandler) checkPluginUpdates(c *fiber.Ctx) error {
+	return ok(c, h.manager.CheckUpdates())
+}
+
 // installPlugin clones a plugin repository and starts the plugin sandbox.
 // POST /api/v1/plugins/install
 //
@@ -303,27 +310,15 @@ func (h *pluginsHandler) setPluginEnabled(c *fiber.Ctx, enabled bool) error {
 
 // updatePlugin starts an asynchronous plugin update and returns immediately.
 // The result is delivered over WebSocket as "plugin_updated" (success) or
-// "plugin_update_failed" (failure).
+// "plugin_update_failed" (failure). There is no version argument: an update
+// moves the plugin to its repository's default-branch HEAD.
 // PUT /api/v1/plugins/:id/update
 func (h *pluginsHandler) updatePlugin(c *fiber.Ctx) error {
 	id := c.Params("id")
 
-	var body struct {
-		Version string `json:"version"`
-	}
-	// Ignore body parse errors — version is optional
-	_ = c.BodyParser(&body)
-
-	if body.Version != "" {
-		h.log.Info("plugin update requested",
-			"plugin_id", id,
-			"version", body.Version,
-		)
-	} else {
-		h.log.Info("plugin update requested (latest)",
-			"plugin_id", id,
-		)
-	}
+	h.log.Info("plugin update requested",
+		"plugin_id", id,
+	)
 
 	go func() {
 		// Use a background context since the HTTP request may be gone by the
@@ -333,7 +328,7 @@ func (h *pluginsHandler) updatePlugin(c *fiber.Ctx) error {
 			"level":     "info",
 			"line":      "Update started — pulling latest version...",
 		})
-		p, err := h.manager.Update(id, body.Version)
+		p, err := h.manager.Update(id)
 		if err != nil {
 			h.log.Warn("plugin update failed",
 				"plugin_id", id,

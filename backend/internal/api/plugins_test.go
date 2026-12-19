@@ -55,6 +55,7 @@ func pluginApp(mgr *plugin.Manager) *fiber.App {
 	app.Delete("/plugins/:id", ph.deletePlugin)
 	app.Put("/plugins/:id/update", ph.updatePlugin)
 	app.Get("/plugins", ph.listPlugins)
+	app.Get("/plugins/updates", ph.checkPluginUpdates)
 	return app
 }
 
@@ -312,5 +313,27 @@ func TestRemovePlugin_Success(t *testing.T) {
 	resp2 := doRequest(t, app, http.MethodDelete, "/plugins/"+id, nil)
 	if resp2.StatusCode != http.StatusNotFound {
 		t.Errorf("second delete: got %d want 404", resp2.StatusCode)
+	}
+}
+
+// ─── TestCheckPluginUpdates ──────────────────────────────────────────────────
+
+// TestCheckPluginUpdates_Empty verifies the updates endpoint answers with an
+// array (not null) when no plugins are installed.
+func TestCheckPluginUpdates_Empty(t *testing.T) {
+	mgr := newTestManager(t)
+	app := pluginApp(mgr)
+
+	resp := doRequest(t, app, http.MethodGet, "/plugins/updates", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status: got %d want 200", resp.StatusCode)
+	}
+	body := decodeBody(t, resp)
+	data, ok := body["data"].([]any)
+	if !ok {
+		t.Fatalf("data is %T, want array", body["data"])
+	}
+	if len(data) != 0 {
+		t.Errorf("len(data) = %d, want 0", len(data))
 	}
 }

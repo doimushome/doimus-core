@@ -289,6 +289,8 @@ type Manager struct {
 	FrameStore       *MJPEGStore                 // shared MJPEG frame store for camera plugins
 	ImageStore       *ImageStore                 // shared static image store for device images
 	updateMu         sync.Mutex                  // serializes plugin updates to prevent concurrent git pulls
+	updateCheckMu    sync.Mutex                  // guards updateChecks (see update_check.go)
+	updateChecks     map[string]updateCheckEntry // pluginID → cached remote-HEAD comparison
 
 	// accessoryReconciler re-evaluates the paid-plan accessory cap after a
 	// registration changes the device set. Installed from main once the
@@ -1691,6 +1693,7 @@ func (m *Manager) Install(packageName, repository string, cfg map[string]any) (*
 	m.mu.Lock()
 	p.Version = installedVersion
 	m.mu.Unlock()
+	m.forgetUpdateCheck(id)
 
 	// SEC-29: Migrate OAuth client_secret from package.json to encrypted DB storage.
 	if oa := m.readOAuthConfig(packageName); oa != nil && oa.ClientSecret != "" {
@@ -1764,9 +1767,11 @@ func (m *Manager) Install(packageName, repository string, cfg map[string]any) (*
 	return &result, nil
 }
 
-// Update pulls the latest version from a plugin's git repository and restarts
-// the sandbox. It returns the updated Plugin on success.
-func (m *Manager) Update(id string, version string) (*Plugin, error) {
+// Update pulls the latest commit from a plugin's git repository and restarts
+// the sandbox. It returns the updated Plugin on success. "Latest" means the
+// remote default-branch HEAD: a push to that branch is the release, so there
+// is no version argument to target.
+func (m *Manager) Update(id string) (*Plugin, error) {
 	m.mu.RLock()
 	p, ok := m.plugins[id]
 	if !ok || p == nil {
@@ -1785,11 +1790,12 @@ func (m *Manager) Update(id string, version string) (*Plugin, error) {
 	m.updateMu.Lock()
 	defer m.updateMu.Unlock()
 
+	m.forgetUpdateCheck(id)
+
 	m.log.Info("plugin update started",
 		"plugin_id", id,
 		"package", packageName,
 		"current_version", currentVersion,
-		"requested_version", version,
 	)
 
 	pluginDir := filepath.Join(m.installDir, packageName)
@@ -2459,6 +2465,8 @@ func (m *Manager) Rollback(id string) (*Plugin, error) {
 	}
 	packageName := p.PackageName
 	m.mu.RUnlock()
+
+	m.forgetUpdateCheck(id)
 
 	pluginDir := filepath.Join(m.installDir, packageName)
 

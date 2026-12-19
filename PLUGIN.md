@@ -96,7 +96,11 @@ node_modules/
 - Naming: use unscoped `doimus-<name>`. The hub uses the package name as the install
   directory, so a scoped name like `@doimus/ring` works for npm but is **not** a valid
   registry `id` — the registry requires `^[a-z0-9][a-z0-9-]*$`.
-- **Versioning**: New plugins should start at `"version": "1.0.0"`.
+- **Versioning**: New plugins should start at `"version": "1.0.0"`, and the value must
+  be valid semver (plugin CI enforces it). There are no tags or releases to cut: a push
+  to the default branch is the release, and the hub detects updates by comparing the
+  installed commit with the remote `HEAD` (`GET /api/v1/plugins/updates`) rather than
+  by version string.
 
 ### 1.3 The API Object
 

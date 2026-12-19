@@ -431,6 +431,7 @@ func SetupRoutes(
 	v1.Get("/plugins", plh.listPlugins)
 	v1.Post("/plugins/install", plh.installPlugin)
 	v1.Get("/plugins/catalog", plh.getCatalog)
+	v1.Get("/plugins/updates", plh.checkPluginUpdates)
 	v1.Get("/plugins/:id/config-schema", plh.getPluginConfigSchema)
 	v1.Get("/plugins/:id/activity", plh.getPluginActivity)
 	v1.Put("/plugins/:id/update", plh.updatePlugin)

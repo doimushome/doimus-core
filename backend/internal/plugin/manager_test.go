@@ -845,7 +845,7 @@ setTimeout(() => process.exit(0), 1000);
 		m.mu.Unlock()
 	})
 
-	updated, err := m.Update(pluginID, "")
+	updated, err := m.Update(pluginID)
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
