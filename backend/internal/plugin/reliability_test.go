@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/doimus/backend/internal/registry"
 )
 
 func discardLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
@@ -137,72 +134,6 @@ func TestHostCPUPercent_NoProcess(t *testing.T) {
 	h.SampleCPU()
 	if _, ok := h.CPUPercent(); ok {
 		t.Fatal("a host without a process must not report a CPU sample")
-	}
-}
-
-// SetValueToDeviceResult waits for the plugin acknowledgement and counts both
-// accepted and rejected commands.
-func TestSetValueToDeviceResult(t *testing.T) {
-	store := newTestStore(t)
-	reg, err := registry.NewRegistry(store)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	if err := reg.Save(&registry.Device{
-		ID: "dev-1", Name: "Switch", Type: "switch", PluginID: "plug-1",
-		Capabilities: []string{"on"}, State: map[string]any{"on": false},
-	}); err != nil {
-		t.Fatalf("save device: %v", err)
-	}
-	h := &Host{writeCh: make(chan []byte, 8), log: discardLog()}
-	sb := NewSandbox(SandboxConfig{PluginID: "plug-1", Log: discardLog()})
-	sb.setHost(h)
-	m := &Manager{
-		plugins:   map[string]*Plugin{"plug-1": {ID: "plug-1", Enabled: true}},
-		sandboxes: map[string]*Sandbox{"plug-1": sb},
-		store:     store,
-		reg:       reg,
-		log:       discardLog(),
-		hub:       mockHub{},
-	}
-
-	sendAndAck := func(ok bool) error {
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- m.SetValueToDeviceResult(context.Background(), "dev-1", "on", true)
-		}()
-		var data []byte
-		select {
-		case data = <-h.writeCh:
-		case <-time.After(time.Second):
-			t.Fatal("command was not sent")
-		}
-		var msg outgoingMessage
-		if err := json.Unmarshal(data, &msg); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if msg.Type != "command" || msg.CommandID == "" {
-			t.Fatalf("outgoing = %+v; want command with id", msg)
-		}
-		sb.handleMessage(incomingMessage{Type: "command_result", CommandID: msg.CommandID, OK: &ok, Error: "rejected"})
-		select {
-		case err := <-errCh:
-			return err
-		case <-time.After(time.Second):
-			t.Fatal("SetValueToDeviceResult did not return")
-			return nil
-		}
-	}
-
-	if err := sendAndAck(true); err != nil {
-		t.Fatalf("acknowledged command failed: %v", err)
-	}
-	if err := sendAndAck(false); err == nil || !strings.Contains(err.Error(), "rejected") {
-		t.Fatalf("rejected command error = %v; want rejection", err)
-	}
-	sent, failed, lastErr := m.CommandStats("plug-1")
-	if sent != 2 || failed != 1 || !strings.Contains(lastErr, "rejected") {
-		t.Fatalf("stats sent=%d failed=%d lastErr=%q; want 2/1/rejected", sent, failed, lastErr)
 	}
 }
 

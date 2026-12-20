@@ -781,8 +781,8 @@ sends. `webrtc_command` is buffered until the plugin registers its command handl
 
 Every `command` carries a `command_id` and is answered with exactly one
 `command_result` (ok, or `error` when the handler rejects or none is registered);
-the hub waits up to 15s for that acknowledgement and logs/counts rejections and
-timeouts instead of dropping them silently. `start` is answered with `started`;
+the hub logs/counts rejections and timeouts (30 s) asynchronously instead of
+dropping them silently. `start` is answered with `started`;
 the hub waits up to 20s before marking the plugin running. The 30s `mem` sample
 is also the liveness heartbeat: a plugin that stops reporting for 2 minutes is
 treated as unresponsive and restarted.

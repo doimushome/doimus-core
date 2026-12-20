@@ -735,4 +735,19 @@ func TestPluginDataOnlyInMigrationArchive(t *testing.T) {
 	if string(got) != `{"token":"secret"}` {
 		t.Fatalf("restored plugin data = %q", got)
 	}
+	// Restored files must be group-accessible to the plugin uid.
+	fi, err := os.Stat(filepath.Join(targetData, "doimus-x", "session.json"))
+	if err != nil {
+		t.Fatalf("stat restored file: %v", err)
+	}
+	if fi.Mode().Perm()&0o660 != 0o660 {
+		t.Errorf("restored file mode = %o; want group read/write", fi.Mode().Perm())
+	}
+	di, err := os.Stat(filepath.Join(targetData, "doimus-x"))
+	if err != nil {
+		t.Fatalf("stat restored dir: %v", err)
+	}
+	if di.Mode().Perm()&0o770 != 0o770 || di.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("restored dir mode = %v; want setgid group rwx", di.Mode())
+	}
 }

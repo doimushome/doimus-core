@@ -385,11 +385,8 @@ const (
 	// forever.
 	maxPluginRestarts = 10
 	// commandAckTimeout bounds how long a forwarded command waits for the
-	// plugin's acknowledgement.
-	commandAckTimeout = 15 * time.Second
-	// deviceCleanupInterval is how often the periodic maintenance pass removes
-	// orphaned devices and metadata noise while the hub keeps running.
-	deviceCleanupInterval = 30 * time.Minute
+	// plugin's acknowledgement (logged/counted asynchronously).
+	commandAckTimeout = 30 * time.Second
 )
 
 // crashBackoff returns the restart delay for a given restart count (1-based).
@@ -514,16 +511,8 @@ func (m *Manager) StartLivenessMonitor() {
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
-		lastCleanup := time.Now()
 		for range ticker.C {
 			m.checkPluginLiveness()
-			if time.Since(lastCleanup) >= deviceCleanupInterval {
-				lastCleanup = time.Now()
-				// Orphaned devices (a plugin disabled or removed while the hub
-				// kept running) and metadata noise are cleaned periodically,
-				// not only at boot.
-				m.cleanupDevices(time.Time{})
-			}
 		}
 	}()
 }
@@ -3398,44 +3387,6 @@ func (m *Manager) SetValueToDevice(deviceID, key string, value any) {
 			"device_id", deviceID,
 			"key", key)
 	}()
-}
-
-// SetValueToDeviceResult forwards a command and waits for the plugin's
-// acknowledgement. It implements the optional synchronous path used by the
-// automation engine so a rejected or unanswered command lands in the execution
-// log instead of being silently lost.
-func (m *Manager) SetValueToDeviceResult(ctx context.Context, deviceID, key string, value any) error {
-	device, err := m.reg.GetByID(deviceID)
-	if err != nil {
-		return err
-	}
-	if device.PluginID == "" {
-		return nil // virtual device, no plugin to notify
-	}
-	if entitlement.OverLimit(device) {
-		m.recordCommand(device.PluginID, true, "accessory over free-plan limit")
-		return fmt.Errorf("device %q is over the free-plan accessory limit", device.Name)
-	}
-	m.mu.RLock()
-	sb, ok := m.sandboxes[device.PluginID]
-	m.mu.RUnlock()
-	if !ok {
-		m.recordCommand(device.PluginID, true, "plugin sandbox not running")
-		return fmt.Errorf("plugin %s is not running", device.PluginID)
-	}
-	resultCh := sb.SendCommand(deviceID, key, value, commandAckTimeout)
-	select {
-	case err := <-resultCh:
-		if err != nil {
-			m.recordCommand(device.PluginID, true, err.Error())
-			return err
-		}
-		m.recordCommand(device.PluginID, false, "")
-		return nil
-	case <-ctx.Done():
-		m.recordCommand(device.PluginID, true, ctx.Err().Error())
-		return ctx.Err()
-	}
 }
 
 // PluginCPU returns the last sampled CPU percent for a running plugin, and

@@ -474,6 +474,7 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir, pluginDataDi
 		rollbackPlugins(applied, resolvedSafety, "plugins")
 		return "", err
 	}
+	makeRestoredPluginDataAccessible(pluginDataDir, appliedData)
 
 	if merged != nil {
 		if err := writeFileAtomic(configPath, merged, 0o600); err != nil {
@@ -567,6 +568,36 @@ func rollbackPlugins(applied []appliedPlugin, safety, safetySub string) {
 		}
 		_ = writeStreamAtomic(a.dest, in, 0o600)
 		_ = in.Close()
+	}
+}
+
+// makeRestoredPluginDataAccessible gives restored plugin-data files and their
+// directories the group permissions the plugin user needs: restored files are
+// owned by the hub, and the plugin shares the hub's gid as a supplementary
+// group (dirs setgid, files 0660). Best-effort: existing plugin-owned entries
+// cannot be chmod'd by the hub and already have suitable permissions.
+func makeRestoredPluginDataAccessible(rootDir string, applied []appliedPlugin) {
+	if len(applied) == 0 {
+		return
+	}
+	root, err := filepath.Abs(rootDir)
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	for _, a := range applied {
+		_ = os.Chmod(a.dest, 0o660)
+		dir := filepath.Dir(a.dest)
+		for dir != root && strings.HasPrefix(dir, root+string(os.PathSeparator)) {
+			_ = os.Chmod(dir, 0o770|os.ModeSetgid)
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
 	}
 }
 

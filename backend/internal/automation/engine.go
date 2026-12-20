@@ -760,29 +760,12 @@ func (e *Engine) executeSetDevice(ctx context.Context, rule *AutomationRule, act
 			return err
 		}
 		// UpdateState only touches the hub's cache; push the write into the
-		// owning plugin so the physical device actually moves. When the
-		// forwarder can report the plugin's acknowledgement (plugin.Manager
-		// does), wait for it so a rejected or unanswered command is recorded as
-		// an execution error rather than silently lost.
+		// owning plugin so the physical device actually moves. Commands stay
+		// fire-and-forget: waiting for a cloud-backed plugin's acknowledgement
+		// here would stall the rule and abort remaining actions on a slow
+		// network. The manager logs/counts delivery failures asynchronously.
 		if forwarder != nil {
-			acker, canAck := forwarder.(interface {
-				SetValueToDeviceResult(context.Context, string, string, any) error
-			})
 			for key, value := range action.State {
-				if canAck {
-					if err := acker.SetValueToDeviceResult(ctx, deviceID, key, value); err != nil {
-						e.log.Warn("automation command not acknowledged",
-							"rule_id", rule.ID, "device_id", deviceID, "key", key, "error", err)
-						e.hub.Broadcast("automation_error", map[string]any{
-							"rule_id":      rule.ID,
-							"rule_name":    rule.Name,
-							"action_index": actionIndex,
-							"error":        err.Error(),
-						})
-						return fmt.Errorf("device %s key %s: %w", deviceID, key, err)
-					}
-					continue
-				}
 				forwarder.SetValueToDevice(deviceID, key, value)
 			}
 			forwarder.BroadcastHubDeviceState(deviceID, action.State)
