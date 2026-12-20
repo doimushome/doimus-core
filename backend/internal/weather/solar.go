@@ -30,23 +30,25 @@ const (
 var solarCapabilities = []string{
 	"solar_today_kwh_m2", "solar_tomorrow_kwh_m2",
 	"solar_today_kwh_per_kwp", "solar_tomorrow_kwh_per_kwp",
-	"solar_peak_w_m2", "solar_hourly", "solar_updated_at",
+	"solar_peak_w_m2", "solar_hourly", "solar_utc_offset_seconds", "solar_updated_at",
 }
 
 // SolarHour is one hourly forecast slot.
 type SolarHour struct {
 	Time     string  `json:"time"`
+	Epoch    int64   `json:"epoch"`
 	Wm2      float64 `json:"w_m2"`
 	WhPerKwp float64 `json:"wh_per_kwp"`
 }
 
 // SolarForecast is the parsed Open-Meteo response.
 type SolarForecast struct {
-	TodayKwhM2    float64
-	TomorrowKwhM2 float64
-	PeakWm2       float64
-	Hourly        []SolarHour
-	UpdatedAt     time.Time
+	TodayKwhM2       float64
+	TomorrowKwhM2    float64
+	PeakWm2          float64
+	UTCOffsetSeconds int
+	Hourly           []SolarHour
+	UpdatedAt        time.Time
 }
 
 // State maps the forecast to the virtual sensor's state keys.
@@ -64,12 +66,14 @@ func (f *SolarForecast) State() map[string]any {
 		"solar_tomorrow_kwh_per_kwp": round2(f.TomorrowKwhM2 * solarPerformanceRatio),
 		"solar_peak_w_m2":            round1(f.PeakWm2),
 		"solar_hourly":               hourly,
+		"solar_utc_offset_seconds":   f.UTCOffsetSeconds,
 		"solar_updated_at":           f.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
 type openMeteoSolarResponse struct {
-	Hourly struct {
+	UTCOffsetSeconds int `json:"utc_offset_seconds"`
+	Hourly           struct {
 		Time               []string  `json:"time"`
 		ShortwaveRadiation []float64 `json:"shortwave_radiation"`
 	} `json:"hourly"`
@@ -115,10 +119,12 @@ func FetchSolarForecast(lat, lon float64) (*SolarForecast, error) {
 	}
 
 	forecast := &SolarForecast{
-		TodayKwhM2: raw.Daily.ShortwaveRadiationSum[0] / 3.6,
-		UpdatedAt:  time.Now(),
-		Hourly:     []SolarHour{},
+		TodayKwhM2:       raw.Daily.ShortwaveRadiationSum[0] / 3.6,
+		UTCOffsetSeconds: raw.UTCOffsetSeconds,
+		UpdatedAt:        time.Now(),
+		Hourly:           []SolarHour{},
 	}
+	zone := time.FixedZone("forecast", raw.UTCOffsetSeconds)
 	if len(raw.Daily.ShortwaveRadiationSum) > 1 {
 		forecast.TomorrowKwhM2 = raw.Daily.ShortwaveRadiationSum[1] / 3.6
 	}
@@ -135,8 +141,13 @@ func FetchSolarForecast(lat, lon float64) (*SolarForecast, error) {
 		if strings.HasPrefix(at, today) && w > forecast.PeakWm2 {
 			forecast.PeakWm2 = w
 		}
+		var epoch int64
+		if parsed, err := time.ParseInLocation("2006-01-02T15:04", at, zone); err == nil {
+			epoch = parsed.Unix()
+		}
 		forecast.Hourly = append(forecast.Hourly, SolarHour{
 			Time:     at,
+			Epoch:    epoch,
 			Wm2:      math.Round(w*10) / 10,
 			WhPerKwp: math.Round(w*solarPerformanceRatio*10) / 10,
 		})

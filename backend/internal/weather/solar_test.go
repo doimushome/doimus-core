@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/doimus/backend/internal/registry"
 )
 
 const solarFixture = `{
+  "utc_offset_seconds": 3600,
   "hourly": {
     "time": ["2026-12-20T00:00", "2026-12-20T10:00", "2026-12-20T11:00", "2026-12-21T10:00"],
     "shortwave_radiation": [0, 500, 250.5, 300]
@@ -62,7 +64,8 @@ func TestFetchSolarForecast_Parsing(t *testing.T) {
 	if len(forecast.Hourly) != 4 {
 		t.Fatalf("hourly len = %d", len(forecast.Hourly))
 	}
-	if forecast.Hourly[1] != (SolarHour{Time: "2026-12-20T10:00", Wm2: 500, WhPerKwp: 400}) {
+	wantEpoch := time.Date(2026, 12, 20, 10, 0, 0, 0, time.FixedZone("", 3600)).Unix()
+	if forecast.Hourly[1] != (SolarHour{Time: "2026-12-20T10:00", Epoch: wantEpoch, Wm2: 500, WhPerKwp: 400}) {
 		t.Fatalf("hourly[1] = %+v", forecast.Hourly[1])
 	}
 	if forecast.Hourly[2].WhPerKwp != 200.4 {
@@ -76,8 +79,8 @@ func TestFetchSolarForecast_Parsing(t *testing.T) {
 	if state["solar_today_kwh_per_kwp"] != 1.6 || state["solar_tomorrow_kwh_per_kwp"] != 0.8 {
 		t.Fatalf("state per kwp = %v / %v", state["solar_today_kwh_per_kwp"], state["solar_tomorrow_kwh_per_kwp"])
 	}
-	if state["solar_peak_w_m2"] != 500.0 {
-		t.Fatalf("state peak = %v", state["solar_peak_w_m2"])
+	if state["solar_peak_w_m2"] != 500.0 || state["solar_utc_offset_seconds"] != 3600 {
+		t.Fatalf("state peak/offset = %v / %v", state["solar_peak_w_m2"], state["solar_utc_offset_seconds"])
 	}
 	if hourly, ok := state["solar_hourly"].([]SolarHour); !ok || len(hourly) != 4 {
 		t.Fatalf("state hourly = %#v", state["solar_hourly"])
