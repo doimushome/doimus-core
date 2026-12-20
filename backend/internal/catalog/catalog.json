@@ -236,6 +236,21 @@
     "license": "MIT"
   },
   {
+    "id": "doimus-enphase",
+    "repository": "https://github.com/doimushome/doimus-enphase",
+    "display_name": "Enphase",
+    "description": "Local Enphase Envoy solar production telemetry — PV power, energy today and lifetime production, no cloud required.",
+    "category": "Energy",
+    "icon": "☀️",
+    "tags": [
+      "energy",
+      "solar",
+      "inverter",
+      "meter"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-esphome",
     "repository": "https://github.com/doimushome/doimus-esphome",
     "display_name": "ESPHome",
