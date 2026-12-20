@@ -108,6 +108,11 @@ func arrayHasElements(field *ConfigField, flat map[string]any) bool {
 	return false
 }
 
+// maxConfigStringLen bounds a single string config value. Credentials,
+// certificates and URLs fit comfortably; an unbounded string is an easy way to
+// grow the encrypted config row without limit.
+const maxConfigStringLen = 64 << 10
+
 // checkValue validates one submitted value against its field.
 func (s *ConfigSchema) checkValue(field *ConfigField, path string, value any) []FieldError {
 	if value == nil {
@@ -131,6 +136,9 @@ func (s *ConfigSchema) checkValue(field *ConfigField, path string, value any) []
 
 	switch v := value.(type) {
 	case string:
+		if len(v) > maxConfigStringLen {
+			return fail("too_long", fmt.Sprintf("must be at most %d characters", maxConfigStringLen))
+		}
 		if len(field.Enum) > 0 && !slices.Contains(field.Enum, v) {
 			return fail("enum", fmt.Sprintf("must be one of: %s", strings.Join(field.Enum, ", ")))
 		}

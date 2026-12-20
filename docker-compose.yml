@@ -18,13 +18,9 @@ services:
       - ../:/local-plugins:ro
     ports:
       - "8765:8765"
-    # Grant the plugin sandbox the capability it needs for PID/mount namespaces
-    # (CLONE_NEWPID | CLONE_NEWNS). Without this, every plugin reports
-    # "sandbox_isolation_unavailable" and runs unsandboxed.
-    cap_add:
-      - SYS_ADMIN
-    security_opt:
-      - seccomp=unconfined
+    # No extra capabilities: plugins run under the dedicated doimus-plugins uid
+    # (created by the Dockerfile), which isolates them from the hub's files
+    # without CAP_SYS_ADMIN — matching the production image.
     environment:
       - DOIMUS_ENV=development
       - DOIMUS_DATA=/home/doimus/.doimus

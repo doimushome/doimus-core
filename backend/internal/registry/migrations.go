@@ -363,22 +363,38 @@ func (s *Store) applyMigrations() error {
 	}
 	rows.Close()
 
-	// Apply any pending migrations in order.
+	// Apply any pending migrations in order. SQL migrations and their tracking
+	// row commit atomically, so a crash mid-migration cannot leave the schema
+	// half-applied with the migration still marked pending (or applied without
+	// being recorded). Up-function migrations reconcile columns idempotently
+	// and manage their own statements.
 	for _, m := range schemaMigrations {
 		if _, ok := applied[m.ID]; ok {
 			continue
 		}
-		var err error
 		if m.Up != nil {
-			err = m.Up(s)
-		} else {
-			_, err = s.db.Exec(m.SQL)
+			if err := m.Up(s); err != nil {
+				return fmt.Errorf("apply migration %s (%s): %w", m.ID, m.Name, err)
+			}
+			if _, err := s.db.Exec(`INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)`, m.ID, m.Name, time.Now()); err != nil {
+				return fmt.Errorf("record migration %s: %w", m.ID, err)
+			}
+			continue
 		}
+		tx, err := s.db.Begin()
 		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", m.ID, err)
+		}
+		if _, err := tx.Exec(m.SQL); err != nil {
+			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %s (%s): %w", m.ID, m.Name, err)
 		}
-		if _, err := s.db.Exec(`INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)`, m.ID, m.Name, time.Now()); err != nil {
+		if _, err := tx.Exec(`INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)`, m.ID, m.Name, time.Now()); err != nil {
+			_ = tx.Rollback()
 			return fmt.Errorf("record migration %s: %w", m.ID, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %s: %w", m.ID, err)
 		}
 	}
 

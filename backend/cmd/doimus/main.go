@@ -117,6 +117,14 @@ func main() {
 		}
 	}
 
+	// Resolve the dedicated plugin uid (doimus-plugins) before any plugin can
+	// start: plugin processes run under it with a scrubbed environment and their
+	// own state directory, so the hub's secrets (config.yaml with server.secret
+	// and jwt_secret, doimus.db, pairing-pin.txt) are not readable to them.
+	if warning := plugin.ConfigurePluginIsolation(config.DataDirectory(), log); warning != "" {
+		log.Warn("plugin sandbox reduced", "reason", warning)
+	}
+
 	// ── 2b. Node.js pre-flight check (SC-P3-06) ───────────────────────────────
 	if info, err := os.Stat(cfg.Plugins.NodePath); err != nil || info.IsDir() {
 		log.Warn("Node.js binary not found or not a file — plugin sandbox will not work",
@@ -473,7 +481,7 @@ func main() {
 	api.SetupRoutes(
 		app, reg, eng, mgr, pushSvc, hub,
 		catalog.CatalogJSON,
-		cfg.Server.Secret,
+		cfg.Server.JWTSecret,
 		cfg.Server.PinHash,
 		startTime,
 		log,

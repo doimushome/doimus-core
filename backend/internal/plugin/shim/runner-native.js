@@ -38,6 +38,10 @@ const readline = require("readline");
 const fs = require("fs");
 const path = require("path");
 
+// Explicit umask: payload files are written for the hub to read, and plugin
+// state files should never inherit a more permissive mode from the host.
+process.umask(0o022);
+
 const INSTALL_DIR = process.argv[2] || "/tmp/doimus-plugins";
 const TRANSFER_DIR = process.argv[3] || "";
 
@@ -88,7 +92,7 @@ function writePayload(pluginId, prefix, payload) {
     `${pluginId}-${prefix}-${process.pid}-${transferSeq++}.bin`,
   );
   try {
-    fs.writeFileSync(filePath, buf);
+    fs.writeFileSync(filePath, buf, { mode: 0o644 });
     return filePath;
   } catch (_) {
     return null;

@@ -354,8 +354,10 @@ type commandTokens struct {
 	warnedAt time.Time
 }
 
-// crashBackoff returns the restart delay for a given restart count.
-// Exponential backoff: 5s → 15s → 30s → 60s → 120s (cap).
+// crashBackoff returns the restart delay for a given restart count (1-based).
+// Exponential backoff, doubled per crash and capped at 2 minutes:
+// 10s → 20s → 40s → 80s → 120s. A crash count reset after 10 minutes of stable
+// uptime puts the next crash back at the first rung.
 func crashBackoff(n int) time.Duration {
 	d := 5 * time.Second
 	for i := 0; i < n && d < 120*time.Second; i++ {
@@ -692,6 +694,7 @@ func NewManager(
 			Enabled:      row.Enabled,
 			Config:       cfg,
 			Permissions:  permissions,
+			RestartCount: row.RestartCount,
 			ErrorMessage: row.ErrorMessage,
 			WarningCode:  row.WarningCode,
 			WarningMsg:   row.WarningMessage,
@@ -1650,7 +1653,9 @@ func (m *Manager) Install(packageName, repository string, cfg map[string]any) (*
 		"repository", repository,
 		"plugin_id", id,
 	)
-	cmd := exec.Command("git", "clone", repository, pluginDir)
+	cloneCtx, cancelClone := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancelClone()
+	cmd := exec.CommandContext(cloneCtx, "git", "clone", repository, pluginDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		m.setStatus(id, "error", string(out))
@@ -2190,7 +2195,7 @@ func (m *Manager) Remove(id string) error {
 		m.log.Warn("failed to delete plugin logs", "plugin_id", id, "error", err)
 	}
 
-	// Remove the plugin directory to reclaim disk space.
+	// Remove the plugin directory and its state directory to reclaim disk space.
 	if p != nil {
 		pluginDir := filepath.Join(m.installDir, p.PackageName)
 		if err := os.RemoveAll(pluginDir); err != nil {
@@ -2199,6 +2204,15 @@ func (m *Manager) Remove(id string) error {
 				"dir", pluginDir,
 				"error", err,
 			)
+		}
+		if dataDir := pluginDataDir(m.dataDir, p.PackageName); dataDir != "" {
+			if err := os.RemoveAll(dataDir); err != nil {
+				m.log.Warn("failed to remove plugin data directory",
+					"plugin_id", id,
+					"dir", dataDir,
+					"error", err,
+				)
+			}
 		}
 	}
 	return nil
@@ -2221,6 +2235,11 @@ func (m *Manager) Restart(id string) (*Plugin, error) {
 	if err := m.startPlugin(p); err != nil {
 		return p, err
 	}
+
+	m.mu.Lock()
+	p.RestartCount = 0
+	m.mu.Unlock()
+	_ = m.store.SetPluginRestartCount(id, 0)
 
 	m.setStatus(id, "running", "")
 	m.hub.Broadcast("plugin_restarted", map[string]any{"plugin_id": id, "restart_count": 0})
@@ -2603,6 +2622,15 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		return fmt.Errorf("plugin %s integrity check failed: stored=%s current=%s", p.ID, row.IntegrityHash[:8], currentHash[:8])
 	}
 
+	pluginData, dataErr := preparePluginDataDir(m.dataDir, pkgDir)
+	if dataErr != nil {
+		m.log.Warn("failed to prepare plugin data directory",
+			"plugin_id", p.ID,
+			"package", pkgDir,
+			"error", dataErr,
+		)
+	}
+
 	sb = NewSandbox(SandboxConfig{
 		PluginID:    p.ID,
 		PackageName: pkgDir,
@@ -2610,6 +2638,7 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		Permissions: permission.Keys(p.Permissions),
 		NodePath:    m.nodePath,
 		InstallDir:  m.installDir,
+		DataDir:     pluginData,
 		NodeHeapMB:  m.nodeHeapMB,
 		Log:         m.log,
 		FrameStore:  m.FrameStore,
@@ -2872,10 +2901,14 @@ func (m *Manager) startPlugin(p *Plugin) error {
 				current.LastCrash = now
 				delete(m.sandboxes, pluginID)
 			}
+			restartCount := current.RestartCount
 			m.mu.Unlock()
 
 			if !stillExists {
 				return
+			}
+			if err := m.store.SetPluginRestartCount(pluginID, restartCount); err != nil {
+				m.log.Warn("failed to persist plugin restart count", "plugin_id", pluginID, "error", err)
 			}
 
 			delay := crashBackoff(current.RestartCount)

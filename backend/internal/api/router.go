@@ -25,8 +25,8 @@ import (
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/pushrelay"
 	"github.com/doimus/backend/internal/registry"
-	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/adaptor/v2"
+	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/logger"
@@ -266,6 +266,11 @@ func SetupRoutes(
 		Max:        600,
 		Expiration: time.Minute,
 	}))
+	// Only backup restore legitimately carries a large body (plugin sources up
+	// to the app's 200 MB limit). Every other endpoint is small JSON/form data;
+	// a tight cap keeps a misbehaving client from pushing the hub into memory
+	// pressure on a small board.
+	app.Use(limitNonRestoreBody)
 	app.Use(cors.New(cors.Config{
 		AllowOriginsFunc: func(origin string) bool {
 			return isAllowedOrigin(origin)
@@ -326,8 +331,13 @@ func SetupRoutes(
 		app.Get("/api/v1/auth/callback", oauthCallbackHandler(oAuthState, mgr, store, log))
 	}
 	// Plugin setup page — opened by the system browser from the app, so it
-	// carries a short-lived token in the path instead of a JWT.
-	app.Get("/setup", setupEntryHandler(setupTokenStore))
+	// carries a short-lived token in the path instead of a JWT. The entry page
+	// resolves a 6-digit code, so it gets its own per-IP limiter on top of the
+	// global one.
+	app.Get("/setup",
+		limiter.New(limiter.Config{Max: 10, Expiration: time.Minute}),
+		setupEntryHandler(setupTokenStore),
+	)
 	app.Get("/api/v1/auth/setup/:token", setupPageHandler(setupTokenStore, mgr, log))
 	app.Get("/api/v1/auth/setup/:token/qr.png", setupQRHandler(setupTokenStore, mgr, log))
 	app.Post("/api/v1/auth/setup/:token/action", setupActionHandler(setupTokenStore, mgr, log))
@@ -344,6 +354,29 @@ func SetupRoutes(
 	app.Get("/api/v1/plugins/:id/images/:device", mediaAuth, plh.listDeviceImages)
 	app.Get("/api/v1/plugins/:id/images/:device/:index", mediaAuth, plh.getDeviceImageHistory)
 	app.Delete("/api/v1/plugins/:id/images/:device", mediaAuth, plh.deleteDeviceImages)
+
+	// MCP endpoint for agents. Registered before the JWT group because it has
+	// its own credential: agents authenticate with the dedicated MCP token
+	// (read/control tools only) instead of the app's admin JWT, so a leaked
+	// agent token cannot install plugins, restore backups or rotate the PIN.
+	// An admin JWT is still accepted, and while MCP is off the path answers 404.
+	if mcpSvc != nil {
+		mcpEndpoint := adaptor.HTTPHandlerFunc(mcpSvc.Handler().ServeHTTP)
+		mcpAuth := func(c *fiber.Ctx) error {
+			if !mcpSvc.Enabled() {
+				return fiber.ErrNotFound
+			}
+			token := bearerToken(c)
+			if mcpSvc.TokenMatches(token) || validateJWT(token, jwtSecret, auth) {
+				return c.Next()
+			}
+			msg := "unauthorized"
+			return c.Status(fiber.StatusUnauthorized).JSON(apiResponse{Error: &msg})
+		}
+		mcpHandlerFunc := func(c *fiber.Ctx) error { return mcpEndpoint(c) }
+		app.All("/api/v1/mcp", mcpAuth, mcpHandlerFunc)
+		app.All("/api/v1/mcp/*", mcpAuth, mcpHandlerFunc)
+	}
 
 	// Protected routes — group prefix middleware applies JWT to all /api/v1/* routes
 	v1 := app.Group("/api/v1", jwtMiddleware(jwtSecret, auth))
@@ -375,21 +408,12 @@ func SetupRoutes(
 		v1.Put("/system/config/energy", setEnergyConfigHandler(store, log))
 	}
 
-	// MCP endpoint for agents. Off by default: while it is off the path
-	// answers 404, so an agent cannot even discover that it exists.
+	// MCP configuration (admin-only). The MCP endpoint itself is registered
+	// above, outside the JWT group, because it accepts its own scoped token.
 	if mcpSvc != nil {
 		mh := &mcpHandler{svc: mcpSvc, log: log}
 		v1.Get("/system/config/mcp", mh.getMcpConfig)
 		v1.Put("/system/config/mcp", mh.setMcpConfig)
-		mcpEndpoint := adaptor.HTTPHandlerFunc(mcpSvc.Handler().ServeHTTP)
-		mcpGate := func(c *fiber.Ctx) error {
-			if !mcpSvc.Enabled() {
-				return fiber.ErrNotFound
-			}
-			return mcpEndpoint(c)
-		}
-		v1.All("/mcp", mcpGate)
-		v1.All("/mcp/*", mcpGate)
 	}
 
 	// System backup & restore, and the update check.
@@ -521,6 +545,35 @@ func mediaJWTMiddleware(secret string, auth *authState, log *slog.Logger) fiber.
 	}
 }
 
+// jwtScopeAdmin is the scope carried by a paired app's token: full access.
+// Tokens minted for narrower interfaces (such as MCP) carry a different scope
+// and are rejected by the admin middleware.
+const jwtScopeAdmin = "admin"
+
+// maxDefaultBodyBytes caps every request body except backup restore, which
+// legitimately uploads archives up to the Fiber app's 200 MB limit.
+const maxDefaultBodyBytes = 4 << 20
+
+func limitNonRestoreBody(c *fiber.Ctx) error {
+	if c.Path() == "/api/v1/system/restore" {
+		return c.Next()
+	}
+	if c.Request().Header.ContentLength() > maxDefaultBodyBytes {
+		msg := "request body too large"
+		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(apiResponse{Error: &msg})
+	}
+	return c.Next()
+}
+
+// bearerToken extracts a Bearer credential from the Authorization header.
+func bearerToken(c *fiber.Ctx) string {
+	header := c.Get(fiber.HeaderAuthorization)
+	if len(header) < 8 || !strings.EqualFold(header[:7], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(header[7:])
+}
+
 func jwtMiddleware(secret string, auth *authState) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		header := c.Get(fiber.HeaderAuthorization)
@@ -529,9 +582,14 @@ func jwtMiddleware(secret string, auth *authState) fiber.Handler {
 			return c.Status(fiber.StatusUnauthorized).JSON(apiResponse{Error: &msg})
 		}
 		tokenStr := header[7:]
-		if !validateJWT(tokenStr, secret, auth) {
+		claims, reason := validateJWTWithReason(tokenStr, secret, auth)
+		if reason != "" {
 			msg := "invalid token"
 			return c.Status(fiber.StatusUnauthorized).JSON(apiResponse{Error: &msg})
+		}
+		if scope, _ := claims["scope"].(string); scope != "" && scope != jwtScopeAdmin {
+			msg := "insufficient scope"
+			return c.Status(fiber.StatusForbidden).JSON(apiResponse{Error: &msg})
 		}
 		// Store token string in Locals so the revoke handler can extract the jti.
 		c.Locals("tokenStr", tokenStr)
@@ -814,12 +872,25 @@ func pairHandler(ph *pinHolder, secret string, ps *pairState, store *registry.St
 	}
 }
 
+// jwtClaims adds the hub's scope claim to the registered JWT claims.
+type jwtClaims struct {
+	jwt.RegisteredClaims
+	Scope string `json:"scope,omitempty"`
+}
+
 func issueJWT(secret string) (string, error) {
-	claims := jwt.RegisteredClaims{
-		ID:        crypto.RandomID(), // jti — used for revocation
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtExpiry)),
-		IssuedAt:  jwt.NewNumericDate(time.Now()),
-		Issuer:    "doimus",
+	return issueJWTWithScope(secret, jwtScopeAdmin)
+}
+
+func issueJWTWithScope(secret, scope string) (string, error) {
+	claims := jwtClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        crypto.RandomID(), // jti — used for revocation
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtExpiry)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Issuer:    "doimus",
+		},
+		Scope: scope,
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(secret))

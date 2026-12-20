@@ -87,6 +87,15 @@ func NewStore(path string, secret string) (*Store, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("chmod database: %w", err)
 		}
+		// SQLite creates the WAL/SHM sidecars with the default umask (0644),
+		// which would let a plugin process (different uid) read recent database
+		// pages. Lock them down alongside the database file.
+		for _, sidecar := range []string{path + "-wal", path + "-shm"} {
+			if err := os.Chmod(sidecar, 0600); err != nil && !os.IsNotExist(err) {
+				_ = db.Close()
+				return nil, fmt.Errorf("chmod sqlite sidecar %s: %w", sidecar, err)
+			}
+		}
 	}
 
 	// Create initial backup after successful open/migrate. Skipped for in-memory
@@ -190,6 +199,9 @@ func (s *Store) DeleteDevice(id string) error {
 	}
 
 	if _, err := tx.Exec(`DELETE FROM device_state_samples WHERE device_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM device_state_timeline WHERE device_id = ?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM device_energy_tracker WHERE device_id = ?`, id); err != nil {
@@ -419,6 +431,13 @@ func (s *Store) DeletePlugin(id string) error {
 
 func (s *Store) SetPluginStatus(id, status, errorMsg string) error {
 	_, err := s.db.Exec(`UPDATE plugins SET status = ?, error_message = ? WHERE id = ?`, status, errorMsg, id)
+	return err
+}
+
+// SetPluginRestartCount persists the crash-restart counter so it survives a
+// hub restart instead of silently resetting to zero.
+func (s *Store) SetPluginRestartCount(id string, count int) error {
+	_, err := s.db.Exec(`UPDATE plugins SET restart_count = ? WHERE id = ?`, count, id)
 	return err
 }
 

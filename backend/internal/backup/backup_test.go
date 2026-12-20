@@ -18,6 +18,50 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// A safe archive must not carry the JWT signing key; restore must inherit the
+// live hub's jwt_secret alongside its encryption secret and PIN hash.
+func TestMergeConfig_JWTSecretRedactedAndInherited(t *testing.T) {
+	raw := []byte("server:\n  port: 8765\n  secret: s-secret\n  jwt_secret: s-jwt\n  pin_hash: h\n")
+	safe, err := mergeConfig(raw, nil, redactSecrets)
+	if err != nil {
+		t.Fatalf("redactSecrets: %v", err)
+	}
+	if bytes.Contains(safe, []byte("s-jwt")) || bytes.Contains(safe, []byte("s-secret")) {
+		t.Fatalf("safe archive leaked a server secret:\n%s", safe)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(safe, &doc); err != nil {
+		t.Fatalf("unmarshal safe config: %v", err)
+	}
+	server := doc["server"].(map[string]any)
+	if v, present := server["jwt_secret"]; !present || v != "" {
+		t.Errorf("jwt_secret should be present but blank in a safe archive; got %v", v)
+	}
+
+	live := map[string]any{
+		"server": map[string]any{
+			"secret":     "live-secret",
+			"jwt_secret": "live-jwt",
+			"pin_hash":   "live-hash",
+		},
+	}
+	restored, err := mergeConfig(safe, live, inheritSecrets)
+	if err != nil {
+		t.Fatalf("inheritSecrets: %v", err)
+	}
+	var restoredDoc map[string]any
+	if err := yaml.Unmarshal(restored, &restoredDoc); err != nil {
+		t.Fatalf("unmarshal restored config: %v", err)
+	}
+	restoredServer := restoredDoc["server"].(map[string]any)
+	if restoredServer["jwt_secret"] != "live-jwt" {
+		t.Errorf("restored jwt_secret = %v; want live-jwt", restoredServer["jwt_secret"])
+	}
+	if restoredServer["secret"] != "live-secret" || restoredServer["pin_hash"] != "live-hash" {
+		t.Errorf("restored secrets = %v; want live values", restoredServer)
+	}
+}
+
 func TestWriteRestoreRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "doimus.db")

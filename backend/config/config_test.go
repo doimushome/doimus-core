@@ -109,6 +109,52 @@ func TestConfigWritersDoNotLoseEachOthersUpdates(t *testing.T) {
 	}
 }
 
+// The JWT signing secret must be generated separately from the encryption
+// secret (server.secret) and persisted, so a token-signing leak cannot decrypt
+// stored configs and vice versa.
+func TestLoad_GeneratesSeparateJWTSecret(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOIMUS_DATA", dir)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Secret == "" || cfg.Server.JWTSecret == "" {
+		t.Fatal("Load did not generate both secrets")
+	}
+	if cfg.Server.Secret == cfg.Server.JWTSecret {
+		t.Fatal("jwt_secret must differ from server.secret")
+	}
+	if len(cfg.Server.JWTSecret) != 64 {
+		t.Fatalf("jwt_secret length = %d; want 64 hex chars", len(cfg.Server.JWTSecret))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if !strings.Contains(string(raw), "jwt_secret:") {
+		t.Fatalf("config.yaml did not persist jwt_secret:\n%s", raw)
+	}
+
+	reloaded, err := Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.Server.JWTSecret != cfg.Server.JWTSecret {
+		t.Fatal("jwt_secret changed across reloads")
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat data dir: %v", err)
+	}
+	if info.Mode().Perm() != 0o711 {
+		t.Errorf("data dir mode = %o; want 711 (traversable by plugins, not listable)", info.Mode().Perm())
+	}
+}
+
 func TestAIConfigLegacyLayersMigration(t *testing.T) {
 	tests := []struct {
 		name string

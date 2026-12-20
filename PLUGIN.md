@@ -790,17 +790,31 @@ SandboxConfig{
 }
 ```
 
-Node process args: `node --max-old-space-size=<heap> <runner>.js <installDir> <transferDir>`
+Node process args: `node --max-old-space-size=<heap> --preserve-symlinks <runner>.js <installDir> <transferDir>`
 — the package name arrives in the `start` message, not on argv.
 
 Heap cap: `plugins.node_heap_mb`, default **100**. It bounds V8's old space only —
 not native/code memory, which is often the larger part of RSS.
 
-Isolation: on Linux the child gets new **PID and mount** namespaces. If that fails it
-restarts unisolated and the hub surfaces a `sandbox_isolation_unavailable` warning
+Isolation: each plugin runs in its own Node process under the dedicated
+`doimus-plugins` uid (when that user exists — the container image creates it).
+The hub keeps only `CAP_SETUID`/`CAP_SETGID`, so plugins cannot read the hub's
+0600 files: `config.yaml` (with `server.secret` and `jwt_secret`), `doimus.db`,
+`pairing-pin.txt`. Each plugin gets a scrubbed environment (`PATH`, `HOME`,
+`DOIMUS_DATA` pointing at `<data>/plugin-data/<package>`, which is also its
+working directory); it does not inherit the hub's environment. The hub data dir
+is `0711` (traversable, not listable).
+
+If the `doimus-plugins` user is missing or the hub lacks permission to switch
+credentials, the hub falls back to Linux **PID and mount** namespaces, and if
+that is unavailable too it runs the plugin with the hub's permissions — the
+reduced isolation is surfaced as a `sandbox_isolation_unavailable` warning
 rather than failing silently. There is **no network namespace** (egress is
 unrestricted) and **no rlimits are applied** — the `RLIMIT_AS`/`NOFILE`/`NPROC` claim
-in earlier revisions does not match the code.
+in earlier revisions does not match the code. Permission gates (`camera`,
+`devices:*`) are enforced on the Go side of the sandbox boundary; the runner's
+own checks are friendly reporting only, because plugin code shares the Node
+process with the runner.
 
 ### 2.4 Plugin Lifecycle
 
@@ -819,9 +833,10 @@ If a plugin sends `device_update` messages before `device_register`, the Go back
 
 When a plugin sandbox process exits unexpectedly:
 1. Status set to `"error"`
-2. After 5 seconds: process restarted with latest config
-3. Restart count incremented and broadcast via WebSocket
-4. If plugin was removed during the 5s wait, restart is cancelled
+2. Process restarted with latest config after exponential backoff
+   (10s → 20s → 40s → 80s → 120s cap; the counter resets after 10 minutes of stable uptime)
+3. Restart count incremented, persisted, and broadcast via WebSocket
+4. If plugin was removed or disabled during the wait, restart is cancelled
 
 ### 2.7 Device Metadata Filtering
 

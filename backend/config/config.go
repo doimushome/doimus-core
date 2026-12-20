@@ -29,10 +29,14 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Port    int    `yaml:"port"`
-	Secret  string `yaml:"secret"`
-	Pin     string `yaml:"pin"`
-	PinHash string `yaml:"pin_hash"`
+	Port   int    `yaml:"port"`
+	Secret string `yaml:"secret"`
+	// JWTSecret signs hub JWTs. It is kept separate from Secret (which keys
+	// at-rest encryption) so a leaked or rotated signing key cannot decrypt
+	// stored secrets and vice versa.
+	JWTSecret string `yaml:"jwt_secret,omitempty"`
+	Pin       string `yaml:"pin"`
+	PinHash   string `yaml:"pin_hash"`
 }
 
 type StorageConfig struct {
@@ -84,8 +88,14 @@ func (a *AIConfig) UnmarshalYAML(node *yaml.Node) error {
 func Load() (*Config, error) {
 	dataDir := DataDirectory()
 
-	if err := os.MkdirAll(dataDir, 0700); err != nil {
+	if err := os.MkdirAll(dataDir, 0711); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	// Traversable but not listable: plugin processes run as a separate uid and
+	// need to reach their own install/source paths under the data dir, while
+	// the hub's own files stay 0600 and the directory listing stays hidden.
+	if err := os.Chmod(dataDir, 0711); err != nil {
+		return nil, fmt.Errorf("chmod data dir: %w", err)
 	}
 
 	cfgPath := filepath.Join(dataDir, "config.yaml")
@@ -126,6 +136,14 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("generate secret: %w", err)
 		}
 		cfg.Server.Secret = secret
+		changed = true
+	}
+	if cfg.Server.JWTSecret == "" {
+		jwtSecret, err := generateSecret()
+		if err != nil {
+			return nil, fmt.Errorf("generate jwt secret: %w", err)
+		}
+		cfg.Server.JWTSecret = jwtSecret
 		changed = true
 	}
 	if cfg.Server.PinHash == "" {

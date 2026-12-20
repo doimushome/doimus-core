@@ -7,6 +7,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Plugin processes now run under a separate unprivileged `doimus-plugins` uid (created by the
+  container image) instead of sharing the hub's user. The hub keeps only `CAP_SETUID`/`CAP_SETGID`
+  via `setpriv` in the entrypoint, so plugins can no longer read `config.yaml` (which holds the
+  hub secrets), `doimus.db`, its WAL/SHM sidecars, or `pairing-pin.txt`. Each plugin receives a
+  scrubbed environment and its own writable state directory under `<data>/plugin-data/<package>`
+  (also its working directory); existing state files are migrated on first run. The hub data dir
+  is `0711` and SQLite sidecars are forced to `0600`. Where uid separation is unavailable a
+  reduced-isolation warning is surfaced as before (now falling back to PID/mount namespaces).
+- JWT signing now uses a separate `server.jwt_secret` instead of `server.secret` (the at-rest
+  encryption key). Safe backups redact it and restores inherit the live value. Upgrading generates
+  a new signing secret once, so existing access tokens are rejected on first refresh — paired apps
+  recover automatically via their refresh token.
+- The `camera` permission (`mjpeg_frame`, `image`, `webrtc_signaling`) and the new `mjpeg_frame`/
+  `image` gates are now enforced on the Go side of the sandbox boundary; the runner-side check in
+  the same Node process was not a security control.
+- MCP now authenticates with its own dedicated bearer token (shown in the MCP config endpoint,
+  rotatable) instead of sharing the app's admin JWT, so a leaked agent token cannot install
+  plugins, restore backups or rotate the PIN. JWTs carry a `scope` claim and the admin middleware
+  rejects tokens with a non-admin scope.
+- `/setup` short-code entry gets its own 10/min per-IP limiter; non-restore API requests are capped
+  at 4 MB (restore keeps the 200 MB limit); plugin config string values are capped at 64 KiB.
+
+### Fixed
+
+- Plugin `git clone` during install now has a 120 s timeout (it was the only git subprocess without one).
+- Schema migrations whose SQL and tracking row could be split by a crash now commit atomically in a
+  transaction.
+- Deleting a device removes its `device_state_timeline` rows along with its samples and energy data.
+- Plugin restart counts persist across hub restarts; the crash-backoff comment now matches the
+  actual 10/20/40/80/120 s sequence.
+
 ## [1.0.1] - 2026-10-23
 
 ### Changed

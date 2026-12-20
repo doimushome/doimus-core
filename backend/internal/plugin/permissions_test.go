@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,6 +178,77 @@ func TestPermissions_StoreRoundTripAsKeys(t *testing.T) {
 	resolved := permission.Resolve(permission.KeysFromJSON(got.Permissions))
 	if len(resolved) != 2 || resolved[0].Key != "voice" || resolved[1].Key != "camera" {
 		t.Fatalf("round-tripped permissions = %+v; want voice+camera", resolved)
+	}
+}
+
+// The camera capability must be enforced on the Go side of the sandbox
+// boundary: plugin code shares the Node process with the runner, so a plugin
+// that did not declare "camera" can bypass the runner's check by writing
+// protocol messages directly. Camera payloads must be dropped at the hub.
+func TestPermissions_CameraGateIsEnforcedInGo(t *testing.T) {
+	tmpDir := t.TempDir()
+	payload := []byte{0xff, 0xd8, 0xff, 0xdb}
+	payloadPath := filepath.Join(tmpDir, "frame.bin")
+	if err := os.WriteFile(payloadPath, payload, 0o600); err != nil {
+		t.Fatalf("write payload: %v", err)
+	}
+
+	frames := NewMJPEGStore()
+	images := NewImageStore(tmpDir)
+	var warnings []string
+	var webrtcRelayed bool
+	s := &Sandbox{
+		cfg: SandboxConfig{
+			PluginID:    "plugin-1",
+			Permissions: []string{"devices:read"}, // no camera
+			Log:         slog.New(slog.DiscardHandler),
+			FrameStore:  frames,
+			ImageStore:  images,
+			OnWarning: func(_ string, code, msg string) {
+				warnings = append(warnings, code+": "+msg)
+			},
+			OnWebrtcSignaling: func(string, string, json.RawMessage) { webrtcRelayed = true },
+		},
+		tmpDir: tmpDir,
+	}
+
+	s.handleMessage(incomingMessage{Type: "mjpeg_frame", DeviceID: "cam-1", CameraID: "main", JpegPath: payloadPath})
+	if got := frames.LatestFrame("plugin-1", "cam-1"); got != nil {
+		t.Fatalf("mjpeg frame stored without camera permission: %v", got)
+	}
+	s.handleMessage(incomingMessage{Type: "image", DeviceID: "cam-1", ImageKey: "snapshot_latest", ImagePath: payloadPath})
+	if data, _ := images.LatestImage("plugin-1", "cam-1", "snapshot_latest"); data != nil {
+		t.Fatal("image stored without camera permission")
+	}
+	s.handleMessage(incomingMessage{Type: "webrtc_signaling", DeviceID: "cam-1", WebrtcSignaling: json.RawMessage(`{"type":"offer"}`)})
+	if webrtcRelayed {
+		t.Fatal("webrtc signaling relayed without camera permission")
+	}
+	if len(warnings) != 3 {
+		t.Fatalf("expected 3 permission_denied warnings, got %v", warnings)
+	}
+	for _, w := range warnings {
+		if !strings.HasPrefix(w, "permission_denied:") {
+			t.Fatalf("unexpected warning %q", w)
+		}
+	}
+
+	// A plugin that declares the capability keeps working.
+	allowed := &Sandbox{
+		cfg: SandboxConfig{
+			PluginID:    "plugin-2",
+			Permissions: []string{"camera"},
+			Log:         slog.New(slog.DiscardHandler),
+			FrameStore:  frames,
+		},
+		tmpDir: tmpDir,
+	}
+	if err := os.WriteFile(payloadPath, payload, 0o600); err != nil {
+		t.Fatalf("rewrite payload: %v", err)
+	}
+	allowed.handleMessage(incomingMessage{Type: "mjpeg_frame", DeviceID: "cam-2", CameraID: "main", JpegPath: payloadPath})
+	if got := frames.LatestFrame("plugin-2", "cam-2"); got == nil {
+		t.Fatal("mjpeg frame dropped for a plugin that declared camera")
 	}
 }
 

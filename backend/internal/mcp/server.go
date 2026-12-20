@@ -7,6 +7,9 @@
 package mcp
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -22,6 +25,10 @@ const (
 	// configKeyEnabled is the hub_config key holding the on/off flag. An
 	// absent row means off, so a fresh hub never exposes the endpoint.
 	configKeyEnabled = "mcp_enabled"
+	// configKeyToken holds the dedicated MCP credential. Agents authenticate
+	// with this instead of the app's admin JWT, so a leaked agent token cannot
+	// install plugins, restore backups or rotate the pairing PIN.
+	configKeyToken = "mcp_token"
 
 	serverName = "doimus-hub"
 )
@@ -53,6 +60,7 @@ type Service struct {
 
 	mu      sync.RWMutex
 	enabled bool
+	token   string
 
 	server  *sdkmcp.Server
 	handler *sdkmcp.StreamableHTTPHandler
@@ -86,6 +94,7 @@ func (s *Service) load() {
 	defer s.mu.Unlock()
 	if s.store == nil {
 		s.enabled = false
+		s.token = ""
 		return
 	}
 	value, err := s.store.GetEncryptedConfig(configKeyEnabled)
@@ -95,6 +104,79 @@ func (s *Service) load() {
 		return
 	}
 	s.enabled = value == "true"
+	if token, err := s.store.GetEncryptedConfig(configKeyToken); err == nil {
+		s.token = token
+	}
+}
+
+// newMCPToken returns a random 256-bit bearer token.
+func newMCPToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// ensureToken creates and persists the dedicated MCP token on first use. An
+// existing token is kept so agents do not lose access when MCP is toggled.
+func (s *Service) ensureToken() (string, error) {
+	s.mu.RLock()
+	token := s.token
+	s.mu.RUnlock()
+	if token != "" {
+		return token, nil
+	}
+	token, err := newMCPToken()
+	if err != nil {
+		return "", err
+	}
+	if s.store != nil {
+		if err := s.store.SetEncryptedConfig(configKeyToken, token); err != nil {
+			return "", err
+		}
+	}
+	s.mu.Lock()
+	s.token = token
+	s.mu.Unlock()
+	return token, nil
+}
+
+// Token returns the dedicated MCP bearer token (empty while never enabled).
+func (s *Service) Token() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.token
+}
+
+// RotateToken replaces the MCP token, invalidating the previous one.
+func (s *Service) RotateToken() (string, error) {
+	token, err := newMCPToken()
+	if err != nil {
+		return "", err
+	}
+	if s.store != nil {
+		if err := s.store.SetEncryptedConfig(configKeyToken, token); err != nil {
+			return "", err
+		}
+	}
+	s.mu.Lock()
+	s.token = token
+	s.mu.Unlock()
+	return token, nil
+}
+
+// TokenMatches reports whether presented equals the dedicated MCP token,
+// compared in constant time. An absent token never matches.
+func (s *Service) TokenMatches(presented string) bool {
+	if presented == "" {
+		return false
+	}
+	token := s.Token()
+	if token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1
 }
 
 // Enabled reports whether the endpoint is served.
@@ -104,8 +186,14 @@ func (s *Service) Enabled() bool {
 	return s.enabled
 }
 
-// Configure persists and applies the on/off flag.
+// Configure persists and applies the on/off flag. Enabling always ensures the
+// dedicated MCP token exists so the endpoint is usable without an admin JWT.
 func (s *Service) Configure(enabled bool) error {
+	if enabled {
+		if _, err := s.ensureToken(); err != nil {
+			return err
+		}
+	}
 	value := "false"
 	if enabled {
 		value = "true"

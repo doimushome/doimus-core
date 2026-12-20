@@ -4,7 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-"log/slog"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +30,9 @@ type SandboxConfig struct {
 	Permissions []string // declared plugin permissions; empty = unrestricted (legacy)
 	NodePath    string
 	InstallDir  string
+	// DataDir is this plugin's own writable state directory (HOME / DOIMUS_DATA
+	// / cwd for the child process). Empty when no data dir is configured.
+	DataDir string
 	// NodeHeapMB caps the plugin process's V8 old space. Values <= 0 fall back to
 	// defaultNodeHeapMB.
 	NodeHeapMB int
@@ -278,7 +281,9 @@ func grants(keys []string, key string) bool {
 }
 
 // hasPermission checks the key on the Go side of the sandbox boundary: the
-// runner's own check is friendly reporting, not the security control.
+// runner's own check is friendly reporting, not the security control — plugin
+// code runs in the same Node process as the runner and can write protocol
+// messages directly, so every capability gate must exist here.
 func (s *Sandbox) hasPermission(key string) bool {
 	return grants(s.cfg.Permissions, key)
 }
@@ -474,6 +479,10 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 		s.cfg.OnLog("error", message)
 
 	case "mjpeg_frame":
+		if !s.hasPermission("camera") {
+			s.denyPermission("sendMjpegFrame", "camera")
+			return
+		}
 		if msg.CameraID == "" {
 			s.cfg.Log.Warn("mjpeg_frame rejected: missing camera_id",
 				"plugin_id", s.cfg.PluginID,
@@ -522,6 +531,10 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 		}
 
 	case "image":
+		if !s.hasPermission("camera") {
+			s.denyPermission("updateDeviceImage", "camera")
+			return
+		}
 		if msg.DeviceID == "" || msg.ImageKey == "" {
 			return
 		}
@@ -589,6 +602,10 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 		}
 
 	case "webrtc_signaling":
+		if !s.hasPermission("camera") {
+			s.denyPermission("sendWebrtcSignaling", "camera")
+			return
+		}
 		if msg.DeviceID == "" {
 			s.cfg.Log.Warn("webrtc_signaling dropped: missing device_id",
 				"plugin_id", s.cfg.PluginID)

@@ -14,6 +14,12 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
 
 RUN go install github.com/air-verse/air@v1.52.3
 
+# Hub user (1000) and the separate unprivileged user plugin processes run as
+# (1001). Plugins under a different uid cannot read the hub's 0600 files
+# (config.yaml with the hub secrets, doimus.db, pairing-pin.txt).
+RUN useradd -m -u 1000 doimus \
+    && useradd -M -u 1001 -r -s /usr/sbin/nologin doimus-plugins
+
 WORKDIR /app
 RUN mkdir -p tmp
 
@@ -98,14 +104,19 @@ RUN apt-get update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/llvm.list /usr/share/keyrings/apt.llvm.org.asc
 
-RUN useradd -m -u 1000 doimus
-USER doimus
+RUN useradd -m -u 1000 doimus \
+    && useradd -M -u 1001 -r -s /usr/sbin/nologin doimus-plugins
 WORKDIR /home/doimus
 
 COPY --from=builder /doimus /usr/local/bin/doimus
 COPY --from=cactus /opt/cactus/LICENSE /usr/share/doc/cactus/LICENSE
 COPY LICENSE.md NOTICE /usr/share/doc/doimus/
+COPY backend/docker-entrypoint.sh /usr/local/bin/doimus-entrypoint
+RUN chmod +x /usr/local/bin/doimus-entrypoint
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["curl", "-f", "http://localhost:8765/api/v1/system/health"]
+# The entrypoint drops the hub to `doimus` and keeps only CAP_SETUID/CAP_SETGID
+# so plugin processes can run under `doimus-plugins`.
+ENTRYPOINT ["/usr/local/bin/doimus-entrypoint"]
 CMD ["doimus"]

@@ -859,6 +859,7 @@ func mergeConfig(raw []byte, live map[string]any, mode secretMode) ([]byte, erro
 			return yaml.Marshal(doc)
 		}
 		server["secret"] = ""
+		server["jwt_secret"] = ""
 		server["pin_hash"] = ""
 		return yaml.Marshal(doc)
 
@@ -878,6 +879,9 @@ func mergeConfig(raw []byte, live map[string]any, mode secretMode) ([]byte, erro
 		}
 		if v, ok := liveServer["secret"]; ok {
 			server["secret"] = v
+		}
+		if v, ok := liveServer["jwt_secret"]; ok {
+			server["jwt_secret"] = v
 		}
 		if v, ok := liveServer["pin_hash"]; ok {
 			server["pin_hash"] = v

@@ -124,6 +124,55 @@ func TestServer_ListAndSetDevice(t *testing.T) {
 	}
 }
 
+// Enabling MCP mints a dedicated bearer token that authenticates agents
+// without exposing the admin JWT; the token survives a reload and rotation
+// invalidates the previous one.
+func TestService_MCPToken(t *testing.T) {
+	store, err := registry.NewStore(":memory:", "test-secret")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	svc := New(Deps{Store: store, Log: slog.New(slog.NewTextHandler(discard{}, nil))})
+	if svc.Token() != "" {
+		t.Fatal("token should be empty before MCP is enabled")
+	}
+	if svc.TokenMatches("anything") {
+		t.Fatal("TokenMatches must be false when no token exists")
+	}
+	if err := svc.Configure(true); err != nil {
+		t.Fatalf("Configure(true): %v", err)
+	}
+	token := svc.Token()
+	if token == "" {
+		t.Fatal("enabling MCP did not mint a token")
+	}
+	if !svc.TokenMatches(token) {
+		t.Fatal("TokenMatches rejected the minted token")
+	}
+	if svc.TokenMatches("wrong-"+token) || svc.TokenMatches("") {
+		t.Fatal("TokenMatches accepted a wrong/empty token")
+	}
+
+	reloaded := New(Deps{Store: store, Log: slog.New(slog.NewTextHandler(discard{}, nil))})
+	if reloaded.Token() != token {
+		t.Fatalf("token did not survive reload: got %q want %q", reloaded.Token(), token)
+	}
+
+	rotated, err := svc.RotateToken()
+	if err != nil {
+		t.Fatalf("RotateToken: %v", err)
+	}
+	if rotated == token {
+		t.Fatal("RotateToken returned the same token")
+	}
+	if svc.TokenMatches(token) {
+		t.Fatal("old token still matches after rotation")
+	}
+	if !svc.TokenMatches(rotated) {
+		t.Fatal("rotated token does not match")
+	}
+}
+
 func firstText(res *mcp.CallToolResult) string {
 	for _, c := range res.Content {
 		if t, ok := c.(*mcp.TextContent); ok {

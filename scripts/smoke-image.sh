@@ -26,7 +26,13 @@ cleanup
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "FATAL: no such image: $IMG (run 'make build')"; exit 1; }
 
 echo "==> $IMG"
-check "declared user" "$(docker inspect -f '{{.Config.User}}' "$IMG")" "doimus"
+# The prod image runs the hub as `doimus` (uid 1000) via its entrypoint, which
+# keeps only CAP_SETUID/CAP_SETGID so plugin processes can run as
+# `doimus-plugins`. A baked USER line would defeat that, so check the entrypoint.
+case "$(docker inspect -f '{{.Config.Entrypoint}}' "$IMG")" in
+  *doimus-entrypoint*) ok "entrypoint drops to doimus with plugin caps" ;;
+  *) bad "unexpected entrypoint: $(docker inspect -f '{{.Config.Entrypoint}}' "$IMG")" ;;
+esac
 case "$(docker inspect -f '{{.Config.Healthcheck.Test}}' "$IMG")" in
   *health*) ok "HEALTHCHECK declared" ;;
   *) bad "HEALTHCHECK not declared" ;;
@@ -50,7 +56,17 @@ case "$HEALTH" in
 esac
 
 echo "==> runtime"
-check "process uid" "$(docker exec "$NAME" id -u 2>/dev/null)" "1000"
+# exec runs as container uid 0 (no baked USER), so read the hub process's own
+# uid from /proc/1/status rather than asking the exec shell who it is.
+check "hub process uid" "$(docker exec "$NAME" sh -c 'awk "/^Uid:/{print \$2}" /proc/1/status' 2>/dev/null)" "1000"
+check "hub keeps only setuid/setgid" "$(docker exec "$NAME" sh -c 'grep -E "^CapEff:" /proc/1/status | cut -f2' 2>/dev/null)" "00000000000000c0"
+PLUGIN_GID=$(docker exec "$NAME" sh -c 'getent group doimus-plugins | cut -d: -f3' 2>/dev/null)
+check "plugin user cannot read hub config" \
+  "$(docker exec "$NAME" sh -c "setpriv --reuid=doimus-plugins --regid=${PLUGIN_GID:-1001} --clear-groups cat /home/doimus/.doimus/config.yaml >/dev/null 2>&1; echo \$?" 2>/dev/null)" "1"
+case "$(docker logs "$NAME" 2>&1 | grep -c 'plugin filesystem isolation enabled')" in
+  0) bad "plugin filesystem isolation not enabled" ;;
+  *) ok "plugin filesystem isolation enabled" ;;
+esac
 NODE_V=$(docker exec "$NAME" node -v 2>/dev/null)
 case "$NODE_V" in
   v2[2-9]*) ok "plugin sandbox runtime ($NODE_V)" ;;

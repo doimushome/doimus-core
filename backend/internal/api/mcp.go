@@ -16,7 +16,11 @@ type mcpHandler struct {
 // getMcpConfig returns whether the MCP endpoint is enabled.
 // GET /api/v1/system/config/mcp
 func (h *mcpHandler) getMcpConfig(c *fiber.Ctx) error {
-	return ok(c, fiber.Map{"enabled": h.svc.Enabled()})
+	resp := fiber.Map{"enabled": h.svc.Enabled()}
+	if h.svc.Enabled() {
+		resp["token"] = h.svc.Token()
+	}
+	return ok(c, resp)
 }
 
 // setMcpConfig turns the MCP endpoint on or off. It is off by default, and the
@@ -24,7 +28,8 @@ func (h *mcpHandler) getMcpConfig(c *fiber.Ctx) error {
 // PUT /api/v1/system/config/mcp {"enabled": true}
 func (h *mcpHandler) setMcpConfig(c *fiber.Ctx) error {
 	var body struct {
-		Enabled *bool `json:"enabled"`
+		Enabled     *bool `json:"enabled"`
+		RotateToken bool  `json:"rotate_token"`
 	}
 	if err := c.BodyParser(&body); err != nil || body.Enabled == nil {
 		return badRequest(c, "enabled is required")
@@ -32,5 +37,14 @@ func (h *mcpHandler) setMcpConfig(c *fiber.Ctx) error {
 	if err := h.svc.Configure(*body.Enabled); err != nil {
 		return serverError(c, h.log, err)
 	}
-	return ok(c, fiber.Map{"enabled": h.svc.Enabled()})
+	if body.RotateToken {
+		if _, err := h.svc.RotateToken(); err != nil {
+			return serverError(c, h.log, err)
+		}
+	}
+	resp := fiber.Map{"enabled": h.svc.Enabled()}
+	if h.svc.Enabled() {
+		resp["token"] = h.svc.Token()
+	}
+	return ok(c, resp)
 }

@@ -3,7 +3,7 @@ package plugin
 import (
 	"bytes"
 	"fmt"
-"log/slog"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"

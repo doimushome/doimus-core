@@ -7,11 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-"log/slog"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -33,6 +34,8 @@ type Host struct {
 	nodePath   string
 	nodeHeapMB int
 	installDir string
+	dataDir    string // per-plugin writable dir; also the child's working dir
+	credential *syscall.Credential
 	log        *slog.Logger
 
 	// memRSS/memHeapUsed hold the most recent sample the runner reported for
@@ -62,6 +65,8 @@ func newHost(cfg SandboxConfig) *Host {
 		nodePath:   cfg.NodePath,
 		nodeHeapMB: cfg.NodeHeapMB,
 		installDir: cfg.InstallDir,
+		dataDir:    cfg.DataDir,
+		credential: currentPluginCredential(),
 		log:        log,
 	}
 }
@@ -97,6 +102,11 @@ func (h *Host) Start() error {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
 	h.tmpDir = tmpDir
+	if h.credential != nil {
+		// The plugin user reaches the transfer dir through the hub's group;
+		// setgid makes files it writes inherit that group.
+		_ = os.Chmod(tmpDir, 0o770|os.ModeSetgid)
+	}
 
 	f, err := os.CreateTemp(tmpDir, "runner-*.js")
 	if err != nil {
@@ -108,22 +118,44 @@ func (h *Host) Start() error {
 		return fmt.Errorf("write runner.js: %w", err)
 	}
 	f.Close()
+	_ = os.Chmod(runnerPath, 0o644)
 	h.runnerPath = runnerPath
 
-	// Try to start with SEC-12 process isolation (PID/mount namespace on Linux).
-	// Without CAP_SYS_ADMIN (e.g. default Docker seccomp) plugins still work, but
-	// the reduced isolation is surfaced to each plugin rather than only logged.
-	if runtime.GOOS != "linux" {
-		h.isolationWarning = "Plugin process isolation is not available on this platform; the plugin runs unsandboxed."
+	// Preferred isolation is uid separation (doimus-plugins), which works in
+	// Docker without CAP_SYS_ADMIN and keeps the hub's 0600 files — config.yaml
+	// with the hub secrets, doimus.db, pairing-pin.txt — unreadable to plugins.
+	// When that is unavailable, fall back to Linux PID/mount namespaces, then
+	// to running with the hub's own permissions. The outcome is surfaced to the
+	// plugin rather than only logged.
+	started := false
+	if h.credential != nil {
+		err = h.startNode(h.credential, false)
+		if err == nil {
+			started = true
+		} else if isPermissionError(err) {
+			h.log.Warn("plugin uid isolation unavailable, retrying without it", "error", err)
+			h.isolationWarning = "Plugin filesystem isolation is unavailable; plugins run with the hub's user permissions."
+		} else {
+			return fmt.Errorf("start node: %w", err)
+		}
 	}
-	err = h.startNode(true)
-	if err != nil && errors.Is(err, syscall.EPERM) {
-		h.log.Warn("plugin sandbox isolation not available (CAP_SYS_ADMIN missing), starting without namespaces")
-		h.isolationWarning = "Plugin sandbox isolation is unavailable (CAP_SYS_ADMIN missing); the plugin runs without a network namespace."
-		err = h.startNode(false)
-	}
-	if err != nil {
-		return fmt.Errorf("start node: %w", err)
+	if !started {
+		if runtime.GOOS == "linux" {
+			err = h.startNode(nil, true)
+			if err != nil && isPermissionError(err) {
+				h.log.Warn("plugin sandbox isolation not available (CAP_SYS_ADMIN missing), starting without namespaces")
+				h.isolationWarning = "Plugin sandbox isolation is unavailable (CAP_SYS_ADMIN missing and no dedicated plugin user); the plugin runs with the hub's user permissions."
+				err = h.startNode(nil, false)
+			}
+			if err != nil {
+				return fmt.Errorf("start node: %w", err)
+			}
+		} else {
+			h.isolationWarning = "Plugin process isolation is not available on this platform; the plugin runs unsandboxed."
+			if err := h.startNode(nil, false); err != nil {
+				return fmt.Errorf("start node: %w", err)
+			}
+		}
 	}
 
 	h.writeCh = make(chan []byte, hostWriteBuffer)
@@ -131,13 +163,22 @@ func (h *Host) Start() error {
 	return nil
 }
 
-// startNode creates and starts the Node.js process, optionally with namespace isolation.
-func (h *Host) startNode(withIsolation bool) error {
+// isPermissionError reports whether a process start failed because the kernel
+// refused a credential/namespace change (EPERM/EACCES), as opposed to a real
+// spawn failure.
+func isPermissionError(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) ||
+		(err != nil && strings.Contains(err.Error(), "operation not permitted"))
+}
+
+// startNode creates and starts the Node.js process, optionally with a different
+// credential and/or namespace isolation.
+func (h *Host) startNode(cred *syscall.Credential, namespaces bool) error {
 	heapMB := h.nodeHeapMB
 	if heapMB <= 0 {
 		heapMB = defaultNodeHeapMB
 	}
-	h.cmd = exec.Command(
+	cmd := exec.Command(
 		h.nodePath,
 		fmt.Sprintf("--max-old-space-size=%d", heapMB),
 		// A local plugin's source is symlinked to the host's repo while its
@@ -151,29 +192,48 @@ func (h *Host) startNode(withIsolation bool) error {
 		h.installDir,
 		h.tmpDir,
 	)
-
-	if withIsolation {
-		h.cmd.SysProcAttr = sandboxSysProcAttr()
+	// Never inherit the hub's environment: it carries DOIMUS_* switches and
+	// paths the plugin has no business seeing. The plugin gets its own writable
+	// state directory as both HOME and DOIMUS_DATA, and starts there.
+	cmd.Env = sandboxEnv(h.dataDir, h.nodePath)
+	if h.dataDir != "" {
+		cmd.Dir = h.dataDir
 	}
 
-	stdin, err := h.cmd.StdinPipe()
+	if namespaces {
+		cmd.SysProcAttr = sandboxSysProcAttr()
+	}
+	if cred != nil {
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.Credential = cred
+	}
+
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("stdin pipe: %w", err)
 	}
-	h.stdin = stdin
-
-	stdout, err := h.cmd.StdoutPipe()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return fmt.Errorf("stdout pipe: %w", err)
 	}
-	stderr, err := h.cmd.StderrPipe()
+	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return fmt.Errorf("stderr pipe: %w", err)
 	}
 
-	if err := h.cmd.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 		return err
 	}
+	h.cmd = cmd
+	h.stdin = stdin
 
 	go h.readLoop(stdout)
 	go h.stderrLoop(stderr)
