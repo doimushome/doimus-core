@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/csv"
 	"log/slog"
 	"math"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/doimus/backend/internal/automation"
+	"github.com/doimus/backend/internal/capability"
 	"github.com/doimus/backend/internal/coerce"
 	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/plugin"
@@ -378,6 +380,63 @@ func (h *devicesHandler) getDeviceSamples(c *fiber.Ctx) error {
 	return ok(c, samples)
 }
 
+// getDeviceSamplesCSV exports the last 24h consumption samples as CSV.
+// GET /api/v1/devices/:id/samples.csv
+func (h *devicesHandler) getDeviceSamplesCSV(c *fiber.Ctx) error {
+	id := c.Params("id")
+	samples, err := h.reg.GetSamples(id)
+	if err != nil {
+		return notFound(c, "device not found")
+	}
+	num := func(v *float64) string {
+		if v == nil {
+			return ""
+		}
+		return strconv.FormatFloat(*v, 'f', -1, 64)
+	}
+	var b strings.Builder
+	w := csv.NewWriter(&b)
+	_ = w.Write([]string{"sampled_at", "power", "current", "voltage", "energy", "temperature", "humidity"})
+	for _, s := range samples {
+		_ = w.Write([]string{
+			s.SampledAt, num(s.Power), num(s.Current), num(s.Voltage),
+			num(s.Energy), num(s.Temperature), num(s.Humidity),
+		})
+	}
+	w.Flush()
+
+	var safeID strings.Builder
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			safeID.WriteRune(r)
+		} else {
+			safeID.WriteByte('_')
+		}
+	}
+	c.Set(fiber.HeaderContentType, "text/csv; charset=utf-8")
+	c.Set(fiber.HeaderContentDisposition, `attachment; filename="`+safeID.String()+`-samples.csv"`)
+	return c.SendString(b.String())
+}
+
+// getDeviceRollups returns hourly aggregates for one device metric.
+// GET /api/v1/devices/:id/rollups?metric=temperature&hours=168
+func (h *devicesHandler) getDeviceRollups(c *fiber.Ctx) error {
+	id := c.Params("id")
+	metric := c.Query("metric", "power")
+	if !registry.ValidRollupMetric(metric) {
+		return badRequest(c, "unknown metric; valid: "+strings.Join(registry.RollupMetrics, ", "))
+	}
+	hours := 168
+	if v, err := strconv.Atoi(c.Query("hours")); err == nil && v > 0 && v <= 24*90 {
+		hours = v
+	}
+	points, err := h.reg.GetRollups(id, metric, time.Now().Add(-time.Duration(hours)*time.Hour))
+	if err != nil {
+		return notFound(c, "device not found")
+	}
+	return ok(c, fiber.Map{"metric": metric, "hours": hours, "points": points})
+}
+
 // getDeviceTimeline returns the last 24h timeline for a device.
 // GET /api/v1/devices/:id/timeline
 func (h *devicesHandler) getDeviceTimeline(c *fiber.Ctx) error {
@@ -412,9 +471,12 @@ func (h *devicesHandler) setDeviceState(c *fiber.Ctx) error {
 	for _, cap := range device.Capabilities {
 		capsSet[cap] = struct{}{}
 	}
-	for key := range newState {
+	for key, value := range newState {
 		if _, ok := capsSet[key]; !ok {
 			return badRequest(c, "unknown state key: "+key)
+		}
+		if err := capability.Validate(key, value); err != nil {
+			return badRequest(c, err.Error())
 		}
 	}
 

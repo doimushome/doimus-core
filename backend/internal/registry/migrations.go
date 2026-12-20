@@ -283,6 +283,25 @@ var schemaMigrations = []migration{
 			CREATE INDEX IF NOT EXISTS idx_pl_created_at ON plugin_logs(created_at);
 		`,
 	},
+	{
+		// Raw samples are pruned after 48h; hourly rollups keep long-term
+		// min/avg/max history for power, temperature, humidity and friends.
+		ID:   "010_device_sample_rollups",
+		Name: "hourly device sample rollups",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS device_sample_rollups (
+				device_id    TEXT NOT NULL,
+				metric       TEXT NOT NULL,
+				bucket_at    DATETIME NOT NULL,
+				avg_val      REAL NOT NULL,
+				min_val      REAL NOT NULL,
+				max_val      REAL NOT NULL,
+				sample_count INTEGER NOT NULL,
+				PRIMARY KEY (device_id, metric, bucket_at)
+			);
+			CREATE INDEX IF NOT EXISTS idx_dsr_bucket ON device_sample_rollups(bucket_at);
+		`,
+	},
 }
 
 // hasColumn reports whether the table currently has the named column.

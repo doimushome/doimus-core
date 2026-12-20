@@ -1,11 +1,15 @@
 package api
 
 import (
-"log/slog"
+	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/doimus/backend/internal/automation"
+	"github.com/doimus/backend/internal/capability"
+	"github.com/doimus/backend/internal/coerce"
 	"github.com/doimus/backend/internal/registry"
 	"github.com/gofiber/fiber/v2"
 )
@@ -240,6 +244,61 @@ func (h *automationsHandler) validateDeviceIDs(rule *automation.AutomationRule) 
 	return ""
 }
 
+// validateActionCapabilities checks that set_device actions only write keys
+// the targeted devices declare, and that known capability values have the
+// right type. Device-type/meta actions are checked against the devices that
+// match right now; when none match the rule is allowed (it may target devices
+// added later).
+func (h *automationsHandler) validateActionCapabilities(rule *automation.AutomationRule) string {
+	all := h.reg.GetAll()
+	for _, action := range rule.Then {
+		if action.Type != "" && action.Type != "set_device" {
+			continue
+		}
+		var targets []*registry.Device
+		if len(action.DeviceIDs) > 0 {
+			for _, id := range action.DeviceIDs {
+				if d, err := h.reg.GetByID(id); err == nil && d != nil {
+					targets = append(targets, d)
+				}
+			}
+		} else if action.DeviceType != "" {
+			for _, d := range all {
+				if string(d.Type) != action.DeviceType {
+					continue
+				}
+				if !matchDeviceMeta(d.Metadata, action.MatchDeviceMeta) {
+					continue
+				}
+				targets = append(targets, d)
+			}
+		}
+		if len(targets) == 0 {
+			continue
+		}
+		for key, value := range action.State {
+			if err := capability.Validate(key, value); err != nil {
+				return "action state: " + err.Error()
+			}
+			for _, d := range targets {
+				if !slices.Contains(d.Capabilities, key) {
+					return fmt.Sprintf("device %q does not support capability %q", d.Name, key)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func matchDeviceMeta(meta, want map[string]any) bool {
+	for k, v := range want {
+		if !coerce.Equal(meta[k], v) {
+			return false
+		}
+	}
+	return true
+}
+
 // listAutomationTemplates returns the built-in automation templates.
 // GET /api/v1/automations/templates
 func listAutomationTemplates(c *fiber.Ctx) error {
@@ -272,6 +331,9 @@ func (h *automationsHandler) createAutomation(c *fiber.Ctx) error {
 	if msg := h.validateDeviceIDs(&rule); msg != "" {
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(apiResponse{Error: &msg})
 	}
+	if msg := h.validateActionCapabilities(&rule); msg != "" {
+		return c.Status(fiber.StatusUnprocessableEntity).JSON(apiResponse{Error: &msg})
+	}
 	if err := h.engine.Create(&rule); err != nil {
 		return serverError(c, h.log, err)
 	}
@@ -292,6 +354,9 @@ func (h *automationsHandler) updateAutomation(c *fiber.Ctx) error {
 		return badRequest(c, msg)
 	}
 	if msg := h.validateDeviceIDs(&rule); msg != "" {
+		return c.Status(fiber.StatusUnprocessableEntity).JSON(apiResponse{Error: &msg})
+	}
+	if msg := h.validateActionCapabilities(&rule); msg != "" {
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(apiResponse{Error: &msg})
 	}
 

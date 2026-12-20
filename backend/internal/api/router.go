@@ -392,6 +392,9 @@ func SetupRoutes(
 		v1.Post("/auth/oauth/refresh/:pluginId", refreshOAuthTokensHandler(oauthRefresher, mgr, store, log))
 	}
 
+	// Capability vocabulary shared by clients and automations.
+	v1.Get("/capabilities", capabilitiesHandler)
+
 	// System
 	v1.Get("/system/info", systemInfoHandler(store, reg, mgr, eng, startTime))
 	v1.Get("/system/diagnostics", diagnosticsHandler(store, reg, mgr))
@@ -437,6 +440,8 @@ func SetupRoutes(
 	v1.Get("/devices/:id", dh.getDevice)
 	v1.Get("/devices/:id/timeline", dh.getDeviceTimeline)
 	v1.Get("/devices/:id/samples", dh.getDeviceSamples)
+	v1.Get("/devices/:id/samples.csv", dh.getDeviceSamplesCSV)
+	v1.Get("/devices/:id/rollups", dh.getDeviceRollups)
 	v1.Get("/devices/:id/energy/monthly", dh.getDeviceMonthlyEnergy)
 	v1.Get("/devices/:id/energy/daily", dh.getDeviceDailyEnergy)
 	v1.Post("/devices/:id/set", dh.setDeviceState)

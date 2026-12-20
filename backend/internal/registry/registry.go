@@ -446,6 +446,14 @@ func (r *Registry) GetSamples(id string) ([]ConsumptionSample, error) {
 	return r.store.GetDeviceSamples(id, since, 5000)
 }
 
+// GetRollups returns hourly aggregates for a device metric since the given time.
+func (r *Registry) GetRollups(id, metric string, since time.Time) ([]SampleRollup, error) {
+	if err := r.StoreFor(id); err != nil {
+		return nil, err
+	}
+	return r.store.GetDeviceRollups(id, metric, since)
+}
+
 // recordSample captures a point-in-time sample of consumption metrics (power, current,
 // voltage, energy) from the device state. Throttled to at most one sample per 30s per device.
 // Must be called with r.mu write lock held.

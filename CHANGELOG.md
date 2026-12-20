@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Hub-owned capability vocabulary (`internal/capability`): type/unit/writable/label definitions for
+  common state keys (`on`, `brightness`, `temperature`, `power`, `battery`, …), served at
+  `GET /api/v1/capabilities` so clients and automations share one definition. Unknown plugin keys
+  remain allowed. Known capability values are type-checked on REST device sets and automation
+  saves; automation `set_device` actions are rejected when a target device does not declare the
+  key.
+- `GET /api/v1/devices/:id/samples.csv` exports the last 24 h consumption samples (power, current,
+  voltage, energy, temperature, humidity) as CSV.
+- Hourly device sample rollups (`device_sample_rollups`): min/avg/max/count for power, current,
+  voltage, energy, temperature and humidity, computed hourly in maintenance (90-day retention) and
+  served at `GET /api/v1/devices/:id/rollups?metric=temperature&hours=168`.
+
 ### Reliability
 
 - Plugin start now waits for the runner's `started` reply (20 s timeout). A plugin that fails to

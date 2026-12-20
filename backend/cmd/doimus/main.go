@@ -224,8 +224,14 @@ func main() {
 			if err := store.PruneDeviceTimeline(); err != nil {
 				log.Warn("prune device timeline", "error", err)
 			}
+			if err := store.RollupDeviceSamples(time.Now()); err != nil {
+				log.Warn("rollup device samples", "error", err)
+			}
 			if err := store.PruneDeviceSamples(); err != nil {
 				log.Warn("prune device samples", "error", err)
+			}
+			if err := store.PruneDeviceRollups(); err != nil {
+				log.Warn("prune device rollups", "error", err)
 			}
 			if err := store.PruneRevokedTokens(); err != nil {
 				log.Warn("prune revoked tokens", "error", err)
