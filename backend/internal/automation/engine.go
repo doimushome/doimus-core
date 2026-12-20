@@ -68,13 +68,13 @@ type Engine struct {
 // their own; a nil location keeps the process-local zone.
 func NewEngine(store *registry.Store, reg *registry.Registry, hub EventBroadcaster, log *slog.Logger, tz *time.Location) (*Engine, error) {
 	e := &Engine{
-		rules:       make(map[string]*AutomationRule),
-		store:       store,
-		registry:    reg,
-		hub:         hub,
-		scheduler:   cron.New(),
-		log:         log,
-		timezone:    time.Local,
+		rules:             make(map[string]*AutomationRule),
+		store:             store,
+		registry:          reg,
+		hub:               hub,
+		scheduler:         cron.New(),
+		log:               log,
+		timezone:          time.Local,
 		cronEntries:       make(map[string]cron.EntryID),
 		sunTimers:         make(map[string]*time.Timer),
 		rulePrevSatisfied: make(map[string]bool),
@@ -365,8 +365,8 @@ func (e *Engine) PruneByDeviceID(deviceID string) {
 			cronEntriesToRemove = append(cronEntriesToRemove, entryID)
 			delete(e.cronEntries, id)
 		}
-	delete(e.rules, id)
-	delete(e.rulePrevSatisfied, id)
+		delete(e.rules, id)
+		delete(e.rulePrevSatisfied, id)
 	}
 	e.mu.Unlock()
 
@@ -760,9 +760,29 @@ func (e *Engine) executeSetDevice(ctx context.Context, rule *AutomationRule, act
 			return err
 		}
 		// UpdateState only touches the hub's cache; push the write into the
-		// owning plugin so the physical device actually moves.
+		// owning plugin so the physical device actually moves. When the
+		// forwarder can report the plugin's acknowledgement (plugin.Manager
+		// does), wait for it so a rejected or unanswered command is recorded as
+		// an execution error rather than silently lost.
 		if forwarder != nil {
+			acker, canAck := forwarder.(interface {
+				SetValueToDeviceResult(context.Context, string, string, any) error
+			})
 			for key, value := range action.State {
+				if canAck {
+					if err := acker.SetValueToDeviceResult(ctx, deviceID, key, value); err != nil {
+						e.log.Warn("automation command not acknowledged",
+							"rule_id", rule.ID, "device_id", deviceID, "key", key, "error", err)
+						e.hub.Broadcast("automation_error", map[string]any{
+							"rule_id":      rule.ID,
+							"rule_name":    rule.Name,
+							"action_index": actionIndex,
+							"error":        err.Error(),
+						})
+						return fmt.Errorf("device %s key %s: %w", deviceID, key, err)
+					}
+					continue
+				}
 				forwarder.SetValueToDevice(deviceID, key, value)
 			}
 			forwarder.BroadcastHubDeviceState(deviceID, action.State)

@@ -136,6 +136,9 @@ func (s *ConfigSchema) checkValue(field *ConfigField, path string, value any) []
 
 	switch v := value.(type) {
 	case string:
+		if field.MaxLength != nil && len(v) > *field.MaxLength {
+			return fail("too_long", fmt.Sprintf("must be at most %d characters", *field.MaxLength))
+		}
 		if len(v) > maxConfigStringLen {
 			return fail("too_long", fmt.Sprintf("must be at most %d characters", maxConfigStringLen))
 		}

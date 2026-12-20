@@ -20,17 +20,18 @@ import (
 // the same file (composeApp .../PluginConfigSheet.kt), or hub-side validation
 // would reject values the app happily produced.
 type ConfigField struct {
-	Path     string
-	Type     string
-	ItemType string // for scalar arrays: the element type
-	Format   string
-	Required bool
-	Advanced bool
-	Enum     []string
-	Pattern  string
-	Minimum  *float64
-	Maximum  *float64
-	ShowWhen *ShowWhen
+	Path      string
+	Type      string
+	ItemType  string // for scalar arrays: the element type
+	Format    string
+	Required  bool
+	Advanced  bool
+	Enum      []string
+	Pattern   string
+	Minimum   *float64
+	Maximum   *float64
+	MaxLength *int
+	ShowWhen  *ShowWhen
 
 	// Conditional marks a field carrying a legacy `condition.functionBody`
 	// expression. The hub cannot evaluate a JS expression, so required is not
@@ -126,6 +127,10 @@ func ParseConfigSchema(raw []byte) (*ConfigSchema, error) {
 		}
 		if max, ok := coerce.Float(obj["maximum"]); ok {
 			field.Maximum = &max
+		}
+		if maxLen, ok := coerce.Float(obj["maxLength"]); ok && maxLen >= 0 {
+			n := int(maxLen)
+			field.MaxLength = &n
 		}
 
 		switch typ {

@@ -138,6 +138,21 @@ func TestParseConfigSchemaHonoursConditionAndTopLevelRequired(t *testing.T) {
 	}
 }
 
+func TestValidateEnforcesMaxLength(t *testing.T) {
+	raw := `{"schema":{"type":"object","properties":{"name":{"type":"string","maxLength":5}}}}`
+	schema, err := ParseConfigSchema([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseConfigSchema: %v", err)
+	}
+	errs, _ := schema.Validate(map[string]any{"name": "123456"}, ValidateFull)
+	if len(errs) != 1 || errs[0].Code != "too_long" {
+		t.Fatalf("errs = %+v; want one too_long error", errs)
+	}
+	if errs, _ := schema.Validate(map[string]any{"name": "12345"}, ValidateFull); len(errs) != 0 {
+		t.Fatalf("value at the limit rejected: %+v", errs)
+	}
+}
+
 func TestValidateProvidedOnlySkipsRequired(t *testing.T) {
 	schema := mustParse(t, tapoLikeSchema)
 

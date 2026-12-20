@@ -70,6 +70,8 @@ func metricsHandlerFunc(reg *registry.Registry, engine *automation.Engine, mgr *
 			b.WriteString("# TYPE doimus_plugin_restart_count counter\n")
 			b.WriteString("# HELP doimus_plugin_commands_failed_total Forwarded commands the plugin rejected, failed or did not acknowledge.\n")
 			b.WriteString("# TYPE doimus_plugin_commands_failed_total counter\n")
+			b.WriteString("# HELP doimus_plugin_cpu_percent CPU usage percent of a plugin's Node process (Linux).\n")
+			b.WriteString("# TYPE doimus_plugin_cpu_percent gauge\n")
 			for _, p := range plugins {
 				label := escapeLabelValue(p.PackageName)
 				status := escapeLabelValue(p.Status)
@@ -77,6 +79,9 @@ func metricsHandlerFunc(reg *registry.Registry, engine *automation.Engine, mgr *
 				b.WriteString("doimus_plugin_restart_count{plugins=\"" + label + "\"} " + strconv.Itoa(p.RestartCount) + "\n")
 				if sent, failed, _ := mgr.CommandStats(p.ID); sent > 0 {
 					b.WriteString("doimus_plugin_commands_failed_total{plugins=\"" + label + "\"} " + strconv.FormatUint(failed, 10) + "\n")
+				}
+				if cpu, ok := mgr.PluginCPU(p.ID); ok {
+					b.WriteString("doimus_plugin_cpu_percent{plugins=\"" + label + "\"} " + strconv.FormatFloat(cpu, 'f', 2, 64) + "\n")
 				}
 			}
 		}

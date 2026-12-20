@@ -47,6 +47,12 @@ type Host struct {
 	memHeapUsed uint64
 	memAt       time.Time
 
+	// cpu sampling (Linux): previous reading and the latest computed percent.
+	cpuAt    time.Time
+	cpuTicks uint64
+	cpuPct   float64
+	cpuHas   bool
+
 	// isolationWarning is replayed to the plugin as it attaches, so a plugin
 	// started after an earlier run still learns the sandbox is reduced.
 	isolationWarning string
@@ -102,6 +108,44 @@ func (h *Host) MemSample() (rss, heapUsed uint64, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.memRSS, h.memHeapUsed, h.memAt
+}
+
+// SampleCPU updates the per-process CPU percentage from /proc. It is called by
+// the manager's periodic monitor (every 30s); a no-op where /proc is
+// unavailable or until two samples exist.
+func (h *Host) SampleCPU() {
+	if h.cmd == nil || h.cmd.Process == nil {
+		return
+	}
+	ticks, ok := readProcCPUTicks(h.cmd.Process.Pid)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.cpuAt.IsZero() {
+		dt := now.Sub(h.cpuAt).Seconds()
+		if dt > 0 && ticks >= h.cpuTicks {
+			// Linux USER_HZ is 100 ticks per second.
+			pct := (float64(ticks-h.cpuTicks) / 100.0) / dt * 100.0
+			if pct < 0 {
+				pct = 0
+			}
+			h.cpuPct = pct
+			h.cpuHas = true
+		}
+	}
+	h.cpuAt = now
+	h.cpuTicks = ticks
+}
+
+// CPUPercent returns the last sampled CPU percentage for this process, and
+// whether a sample exists yet.
+func (h *Host) CPUPercent() (float64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cpuPct, h.cpuHas
 }
 
 // Start writes the runner and launches the Node process.

@@ -908,12 +908,11 @@ validation would reject values the app produced:
 | scalar array | `devices` (elements are `devices[0]`, `devices[1]`, …) |
 
 Keywords fall into three groups: **hub-enforced** (`type`, `required`, `minimum`/
-`maximum`, `pattern`, `oneOf`/`enum`, nested `properties`, `items`, `advanced`,
+`maximum`, `maxLength`, `pattern`, `oneOf`/`enum`, nested `properties`, `items`, `advanced`,
 `showWhen`, `format: "password"`); **app-only presentation** (`title`, `description`,
 `placeholder`, `default`, `helpUrl`, `discover`, `add`, `groups`/`group`, and the
 `oauth_url` and `web_auth_capture` field types); and **ignored** (`anyOf`, legacy
-`condition.functionBody`, `minLength`/`maxLength`, and every `format` except
-`password`). `type: "secret"` is masked by the app and redacted by the hub like
+`condition.functionBody`, `minLength`, and every `format` except `password`). `type: "secret"` is masked by the app and redacted by the hub like
 `format: "password"`. `make schema-lint` rejects unsupported keywords and types.
 
 ### 3.1 Field Types in the Mobile UI

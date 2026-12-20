@@ -609,6 +609,11 @@ func (h *pluginsHandler) getPluginHealth(c *fiber.Ctx) error {
 		health["host_plugins"] = []string{sample.Package}
 	}
 
+	// Per-plugin CPU, sampled by the liveness monitor (Linux only).
+	if cpu, sampled := h.manager.PluginCPU(p.ID); sampled {
+		health["cpu_percent"] = cpu
+	}
+
 	// Command delivery counters: how many forwarded commands the plugin
 	// acknowledged or failed, and the most recent failure.
 	if sent, failed, lastErr := h.manager.CommandStats(p.ID); sent > 0 {

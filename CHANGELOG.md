@@ -23,6 +23,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `plugins_installing`; `/metrics` adds `doimus_plugin_status`, `doimus_plugin_restart_count` and
   `doimus_plugin_commands_failed_total`.
 - `npm install`/`npm ci` during plugin install, update and rollback now has a 5-minute timeout.
+- Automation `set_device` actions now wait for the plugin's command acknowledgement; a rejected or
+  undelivered command fails the action (`automation_error` event and an error entry in the execution
+  log) instead of being dropped after the cache write.
+- Per-plugin CPU usage is sampled every 30 s on Linux (from `/proc/<pid>/stat`) and exposed as
+  `cpu_percent` in plugin health and `doimus_plugin_cpu_percent` in `/metrics`.
+- Orphaned devices and metadata noise are cleaned every 30 minutes while the hub runs, not only at
+  boot.
+- `maxLength` in config schemas is now enforced by the hub (previously ignored).
 
 ### Security
 
