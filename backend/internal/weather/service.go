@@ -112,6 +112,7 @@ func (s *Service) Start() error {
 	} else if err := s.update(cfg); err != nil {
 		s.log.Warn("initial weather fetch failed, will retry", "error", err)
 	}
+	s.updateSolar()
 
 	// Periodic polling
 	s.wg.Add(1)
@@ -127,30 +128,29 @@ func (s *Service) Start() error {
 		for {
 			select {
 			case <-ticker.C:
-				// Reload config each tick so API key changes take effect without restart
+				// Reload config each tick so API key changes take effect without restart.
 				currentCfg, loadErr := s.loadConfig()
 				if loadErr != nil {
 					s.log.Error("reload weather config", "error", loadErr)
-					continue
-				}
-				if currentCfg == nil {
+				} else if currentCfg == nil {
 					if configured {
 						s.log.Info("weather config removed, waiting for it to be set again")
 						configured = false
 					}
-					continue
+				} else {
+					if !configured {
+						s.log.Info("weather config found, starting polling")
+						configured = true
+					}
+					if currentCfg.pollSec != interval {
+						interval = currentCfg.pollSec
+						ticker.Reset(time.Duration(interval) * time.Second)
+					}
+					if err := s.update(currentCfg); err != nil {
+						s.log.Error("weather poll failed", "error", err)
+					}
 				}
-				if !configured {
-					s.log.Info("weather config found, starting polling")
-					configured = true
-				}
-				if currentCfg.pollSec != interval {
-					interval = currentCfg.pollSec
-					ticker.Reset(time.Duration(interval) * time.Second)
-				}
-				if err := s.update(currentCfg); err != nil {
-					s.log.Error("weather poll failed", "error", err)
-				}
+				s.updateSolar()
 			case <-s.stopCh:
 				return
 			}
