@@ -444,6 +444,7 @@ func SetupRoutes(
 	v1.Get("/devices/:id/rollups", dh.getDeviceRollups)
 	v1.Get("/devices/:id/energy/monthly", dh.getDeviceMonthlyEnergy)
 	v1.Get("/devices/:id/energy/daily", dh.getDeviceDailyEnergy)
+	v1.Get("/energy/overview", energyOverviewHandler(store, reg, log))
 	v1.Post("/devices/:id/set", dh.setDeviceState)
 	v1.Patch("/devices/:id", dh.updateDeviceMeta)
 	v1.Patch("/devices/:id/metadata", dh.updateDeviceMetadata)

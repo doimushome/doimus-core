@@ -82,6 +82,27 @@ type Device struct {
 	UpdatedAt    time.Time      `json:"updated_at"`
 }
 
+const (
+	EnergyRoleConsumption = "consumption"
+	EnergyRoleProduction  = "production"
+)
+
+// EnergyRole reports how the device's cumulative energy should be counted.
+// Plugins declare metadata.energy_role = "production" for solar/battery
+// production meters; everything else defaults to consumption.
+func (d Device) EnergyRole() string {
+	if d.Metadata != nil {
+		for _, key := range []string{"energy_role", "role"} {
+			if role, ok := d.Metadata[key].(string); ok {
+				if role == EnergyRoleProduction || role == EnergyRoleConsumption {
+					return role
+				}
+			}
+		}
+	}
+	return EnergyRoleConsumption
+}
+
 // syncExtraAllowlist lists Extra keys safe to include in WebSocket sync events.
 var syncExtraAllowlist = map[string]struct{}{
 	"battery_level":    {},
