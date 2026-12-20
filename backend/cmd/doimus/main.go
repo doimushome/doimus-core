@@ -21,7 +21,6 @@ import (
 	"github.com/doimus/backend/internal/api"
 	"github.com/doimus/backend/internal/automation"
 	"github.com/doimus/backend/internal/catalog"
-	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/mcp"
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/presence"
@@ -261,46 +260,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// ── 7a. Paid plan (free accessory allowance) ──────────────────────────────
-	// The entitlement record is a cache of the last store purchase a paired
-	// client pushed. Reconcile stamps the hub's read-only flag on accessories
-	// beyond the free allowance and clears it when the hub is unlocked. It runs
-	// on startup, after every registration, when a client pushes a new plan,
-	// and hourly so an expiring plan re-applies the cap even when no client is
-	// around.
-	ent := entitlement.New(store)
-	// Development escape hatch: a hub that already runs more accessories than
-	// the free allowance must not be locked out by an upgrade. Nothing is
-	// released yet, but this keeps the dev hub honest and gives a supported way
-	// to stage the cap before launch.
-	capEnabled := os.Getenv("DOIMUS_ACCESSORY_CAP") != "off"
-	reconcileAccessories := func() {
-		if !capEnabled {
-			return
-		}
-		changed := ent.Reconcile(reg.GetAll())
-		for _, d := range changed {
-			if err := reg.Save(d); err != nil {
-				log.Error("save accessory limit flag", "device_id", d.ID, "error", err)
-				continue
-			}
-			hub.Broadcast("device_updated", d.SyncJSON())
-		}
-	}
-	if capEnabled {
-		mgr.SetAccessoryReconciler(reconcileAccessories)
-		reconcileAccessories()
-		go func() {
-			ticker := time.NewTicker(time.Hour)
-			defer ticker.Stop()
-			for range ticker.C {
-				reconcileAccessories()
-			}
-		}()
-	} else {
-		log.Warn("free accessory cap disabled by DOIMUS_ACCESSORY_CAP=off")
-	}
-
 	// Let automations actuate hardware: without this the engine only mutates the
 	// hub's cached state and never sends a command to the plugin sandbox.
 	eng.SetCommandForwarder(mgr)
@@ -375,18 +334,6 @@ func main() {
 			previousOnStateChange(deviceID, state)
 		}
 		pushSvc.HandleStateChange(deviceID, state)
-	})
-
-	// Drop push's change-detection baseline when a device is deleted, so a device
-	// re-added under the same id in an already-active state still alerts instead
-	// of being suppressed by a stale baseline. Deleting an accessory also frees
-	// a slot in the free allowance, so the next one in line is promoted here.
-	previousOnDeviceRemoved := reg.OnDeviceRemovedHook()
-	reg.SetOnDeviceRemoved(func(deviceID string) {
-		if previousOnDeviceRemoved != nil {
-			previousOnDeviceRemoved(deviceID)
-		}
-		reconcileAccessories()
 	})
 
 	// Push device_added to connected apps so devices registered by hub
@@ -495,8 +442,6 @@ func main() {
 		oauthRefresher,
 		aiEngine,
 		mcpSvc,
-		ent,
-		reconcileAccessories,
 	)
 
 	// ── 11. system_stats broadcast ─────────────────────────────────────────

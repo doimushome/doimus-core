@@ -23,7 +23,6 @@ import (
 
 	"github.com/doimus/backend/internal/automation"
 	"github.com/doimus/backend/internal/crypto"
-	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/permission"
 	"github.com/doimus/backend/internal/registry"
 	"github.com/gofiber/fiber/v2"
@@ -293,11 +292,6 @@ type Manager struct {
 	updateMu         sync.Mutex                  // serializes plugin updates to prevent concurrent git pulls
 	updateCheckMu    sync.Mutex                  // guards updateChecks (see update_check.go)
 	updateChecks     map[string]updateCheckEntry // pluginID → cached remote-HEAD comparison
-
-	// accessoryReconciler re-evaluates the paid-plan accessory cap after a
-	// registration changes the device set. Installed from main once the
-	// entitlement store exists; nil leaves the hub uncapped (tests, dev).
-	accessoryReconciler func()
 
 	// lastInboundState caches the canonical JSON of the most recent state payload
 	// received from a plugin, keyed by deviceID. Used to short-circuit
@@ -633,19 +627,6 @@ var pluginMetadataAuthoritativeKeys = map[string]struct{}{
 	"kind":                  {},
 	"subtitle":              {},
 	"network":               {},
-}
-
-// hubMetadataKeys are metadata keys the hub itself writes. Client PATCHes must
-// not be able to overwrite or clear them: `accessory_limit` is the paid-plan
-// gate, not a user preference.
-var hubMetadataKeys = map[string]struct{}{
-	"accessory_limit": {},
-}
-
-// IsHubOwnedMetadataKey reports whether a metadata key belongs to the hub.
-func IsHubOwnedMetadataKey(key string) bool {
-	_, ok := hubMetadataKeys[key]
-	return ok
 }
 
 // IsPluginOwnedMetadataKey reports whether a key belongs to plugins. Client
@@ -2651,11 +2632,6 @@ func (m *Manager) handleDeviceCommand(sourcePluginID, deviceID, key string, valu
 			"source_plugin_id", sourcePluginID, "device_id", deviceID)
 		return
 	}
-	if entitlement.OverLimit(device) {
-		m.log.Warn("device_command dropped: accessory over the free-plan limit",
-			"source_plugin_id", sourcePluginID, "device_id", deviceID)
-		return
-	}
 	// Capabilities are the write allowlist on this path too: the REST API rejects
 	// undeclared keys (api/devices.go setDeviceState), so a cross-plugin command
 	// must not be the one way to inject arbitrary keys into a device's state.
@@ -2967,7 +2943,6 @@ func (m *Manager) startPlugin(p *Plugin) error {
 					}
 					m.rememberDeviceState(d.ID, d.State)
 					m.hub.Broadcast("device_updated", d.SyncJSON())
-					m.reconcileAccessories()
 					return
 				}
 				// Refuse when the current owner can still service the id —
@@ -3029,7 +3004,6 @@ func (m *Manager) startPlugin(p *Plugin) error {
 			}
 			m.rememberDeviceState(d.ID, d.State)
 			m.hub.Broadcast("device_added", d.SyncJSON())
-			m.reconcileAccessories()
 		},
 		OnDeviceUpdate: func(deviceID string, state map[string]any) {
 			m.handleDeviceUpdate(p, deviceID, state)
@@ -3315,25 +3289,6 @@ func preserveUserFieldsOnCollision(existing, incoming *registry.Device) {
 	}
 }
 
-// SetAccessoryReconciler installs the paid-plan reconciler invoked after a
-// device registration. It must not block: it runs on the plugin read loop.
-func (m *Manager) SetAccessoryReconciler(fn func()) {
-	m.mu.Lock()
-	m.accessoryReconciler = fn
-	m.mu.Unlock()
-}
-
-// reconcileAccessories re-evaluates the accessory cap after a registration.
-// Best-effort: a failure is logged inside the reconciler, never fatal here.
-func (m *Manager) reconcileAccessories() {
-	m.mu.RLock()
-	fn := m.accessoryReconciler
-	m.mu.RUnlock()
-	if fn != nil {
-		fn()
-	}
-}
-
 // SetValueToDevice forwards a state change to the plugin sandbox that owns the
 // given device. It is fire-and-forget — errors are logged but not returned,
 // so the API response is never blocked on the plugin.
@@ -3344,14 +3299,6 @@ func (m *Manager) SetValueToDevice(deviceID, key string, value any) {
 	}
 	if device.PluginID == "" {
 		return // virtual device, no plugin to notify
-	}
-	// An accessory registered beyond the free allowance is read-only: the hub
-	// must not actuate hardware the plan does not cover, whichever path asked
-	// (app, automation engine or another plugin).
-	if entitlement.OverLimit(device) {
-		m.log.Debug("set_value blocked: accessory over the free-plan limit",
-			"device_id", deviceID, "key", key)
-		return
 	}
 
 	m.mu.RLock()

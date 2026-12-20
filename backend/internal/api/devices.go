@@ -10,7 +10,6 @@ import (
 
 	"github.com/doimus/backend/internal/automation"
 	"github.com/doimus/backend/internal/capability"
-	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/registry"
 	"github.com/gofiber/fiber/v2"
@@ -23,15 +22,7 @@ type devicesHandler struct {
 	engine *automation.Engine
 	mgr    *plugin.Manager
 	cs     *registry.Store
-	ent    *entitlement.Store
 	log    *slog.Logger
-}
-
-// accessoryLocked reports whether a device sits beyond the free accessory
-// allowance and the hub is not unlocked. The entitlement store is nil in unit
-// tests and standalone dev runs, which leaves the hub uncapped.
-func (h *devicesHandler) accessoryLocked(device *registry.Device) bool {
-	return h.ent != nil && entitlement.OverLimit(device) && !h.ent.Unlimited(time.Now())
 }
 
 // listDevices returns devices with optional room/search filtering and pagination.
@@ -96,9 +87,6 @@ func (h *devicesHandler) setDevicesState(c *fiber.Ctx) error {
 		if err != nil {
 			continue
 		}
-		if h.accessoryLocked(device) {
-			return accessoryLimited(c)
-		}
 		devices = append(devices, device)
 	}
 
@@ -111,11 +99,6 @@ func (h *devicesHandler) setDevicesState(c *fiber.Ctx) error {
 func (h *devicesHandler) applyState(devices []*registry.Device, state map[string]any) []*registry.Device {
 	updated := make([]*registry.Device, 0, len(devices))
 	for _, device := range devices {
-		// Over-limit accessories are read-only; callers reject the request up
-		// front, this keeps a forgotten path from actuating one silently.
-		if h.accessoryLocked(device) {
-			continue
-		}
 		filtered := supportedState(device, state)
 		if len(filtered) == 0 {
 			continue
@@ -252,12 +235,6 @@ func (h *devicesHandler) setRoomState(c *fiber.Ctx) error {
 	for _, d := range h.reg.GetAll() {
 		if d.Room == room {
 			devices = append(devices, d)
-		}
-	}
-
-	for _, d := range devices {
-		if h.accessoryLocked(d) {
-			return accessoryLimited(c)
 		}
 	}
 
@@ -441,9 +418,6 @@ func (h *devicesHandler) setDeviceState(c *fiber.Ctx) error {
 	if err != nil {
 		return notFound(c, "device not found")
 	}
-	if h.accessoryLocked(device) {
-		return accessoryLimited(c)
-	}
 
 	var newState map[string]any
 	if err := c.BodyParser(&newState); err != nil {
@@ -535,9 +509,6 @@ func (h *devicesHandler) updateDeviceMetadata(c *fiber.Ctx) error {
 	}
 
 	for k, v := range meta {
-		if plugin.IsHubOwnedMetadataKey(k) {
-			return badRequest(c, "metadata key is managed by the hub: "+k)
-		}
 		if plugin.IsPluginOwnedMetadataKey(k) || plugin.IsMetadataNoiseKey(k) {
 			return badRequest(c, "metadata key is managed by plugins: "+k)
 		}

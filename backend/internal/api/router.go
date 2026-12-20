@@ -21,7 +21,6 @@ import (
 	"github.com/doimus/backend/internal/catalog"
 	"github.com/doimus/backend/internal/crypto"
 	"github.com/doimus/backend/internal/diagnostics"
-	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/mcp"
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/pushrelay"
@@ -212,9 +211,6 @@ const (
 type apiResponse struct {
 	Data  any     `json:"data"`
 	Error *string `json:"error"`
-	// Code carries a machine-readable reason for errors the app acts on (e.g.
-	// "accessory_limit"), so clients never have to match on prose.
-	Code string `json:"code,omitempty"`
 }
 
 // SetupRoutes wires all routes onto the Fiber app.
@@ -235,8 +231,6 @@ func SetupRoutes(
 	oauthRefresher *registry.OAuthRefresher,
 	aiEngine *ai.Engine,
 	mcpSvc *mcp.Service,
-	ent *entitlement.Store,
-	reconcileAccessories func(),
 ) {
 	auth := newAuthState()
 	pair := newPairState(filepath.Join(dataDir, "pair_state.txt"))
@@ -431,7 +425,7 @@ func SetupRoutes(
 	v1.Get("/system/update/check", uh.check)
 
 	// Devices
-	dh := &devicesHandler{reg: reg, hub: hub, engine: eng, mgr: mgr, log: log, ent: ent}
+	dh := &devicesHandler{reg: reg, hub: hub, engine: eng, mgr: mgr, log: log}
 	if store != nil {
 		dh.cs = store
 	}
@@ -484,14 +478,6 @@ func SetupRoutes(
 	v1.Put("/push/config", ph.setPushConfig)
 	v1.Post("/push/token", ph.registerPushToken)
 	v1.Post("/push/send", ph.sendPush)
-
-	// Paid plan — a store purchase on a paired client lands here, which is what
-	// lifts the free accessory allowance and the operated-service tier.
-	if ent != nil {
-		eh := &entitlementHandler{ent: ent, reconcile: reconcileAccessories, devices: reg.GetAll, log: log}
-		v1.Get("/entitlement", eh.getEntitlement)
-		v1.Put("/entitlement", eh.setEntitlement)
-	}
 
 	// Automations
 	ah := &automationsHandler{engine: eng, reg: reg, hub: hub, log: log}
@@ -1204,13 +1190,6 @@ func badRequest(c *fiber.Ctx, msg string) error {
 
 func notFound(c *fiber.Ctx, msg string) error {
 	return c.Status(fiber.StatusNotFound).JSON(apiResponse{Error: &msg})
-}
-
-// accessoryLimited answers 403 for a device beyond the free allowance, with a
-// code the app turns into the unlock prompt instead of parsing prose.
-func accessoryLimited(c *fiber.Ctx) error {
-	msg := "accessory limit reached — unlock unlimited accessories"
-	return c.Status(fiber.StatusForbidden).JSON(apiResponse{Error: &msg, Code: "accessory_limit"})
 }
 
 func serverError(c *fiber.Ctx, log *slog.Logger, err error) error {
