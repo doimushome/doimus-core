@@ -609,6 +609,16 @@ func (h *pluginsHandler) getPluginHealth(c *fiber.Ctx) error {
 		health["host_plugins"] = []string{sample.Package}
 	}
 
+	// Command delivery counters: how many forwarded commands the plugin
+	// acknowledged or failed, and the most recent failure.
+	if sent, failed, lastErr := h.manager.CommandStats(p.ID); sent > 0 {
+		health["commands_sent"] = sent
+		health["commands_failed"] = failed
+		if lastErr != "" {
+			health["last_command_error"] = lastErr
+		}
+	}
+
 	return ok(c, health)
 }
 

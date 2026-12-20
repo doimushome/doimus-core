@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Reliability
+
+- Plugin start now waits for the runner's `started` reply (20 s timeout). A plugin that fails to
+  load or whose `start()` blocks is marked `error` instead of being reported as running.
+- Running plugins are monitored by the 30 s memory sample as a heartbeat; two minutes without one
+  marks the plugin unresponsive and restarts it. Automatic restarts are capped at 10 consecutive
+  failures, then pause with a `plugin_restart_limit` warning (the count now survives hub restarts
+  and resets after 10 minutes of stable uptime).
+- Forwarded device commands carry a `command_id` and wait up to 15 s for the plugin's
+  `command_result` acknowledgement. Rejections, timeouts and undeliverable commands (sandbox down
+  or write buffer full) are logged as warnings/errors instead of silently dropped, and counted in
+  `GET /api/v1/plugins/:id/health` (`commands_sent`, `commands_failed`, `last_command_error`).
+- `GET /api/v1/system/health` stays 200/`ok` but now includes `plugins_error` and
+  `plugins_installing`; `/metrics` adds `doimus_plugin_status`, `doimus_plugin_restart_count` and
+  `doimus_plugin_commands_failed_total`.
+- `npm install`/`npm ci` during plugin install, update and rollback now has a 5-minute timeout.
+
 ### Security
 
 - Plugin processes now run under a separate unprivileged `doimus-plugins` uid (created by the

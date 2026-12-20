@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/doimus/backend/internal/crypto"
 	"github.com/doimus/backend/internal/registry"
 )
 
@@ -90,6 +91,17 @@ type Sandbox struct {
 	// pendingActions correlates an outgoing action with its result. Guarded by
 	// mu; see SendAction / resolveAction.
 	pendingActions map[string]chan actionResult
+	// pendingCommands correlates an outgoing device command with its
+	// acknowledgement from the runner. Guarded by mu.
+	pendingCommands map[string]chan commandResult
+	// readyCh receives the runner's "started" reply (true = loaded).
+	readyCh chan bool
+}
+
+// commandResult is a plugin's acknowledgement of one forwarded command.
+type commandResult struct {
+	ok  bool
+	err string
 }
 
 // logDedup suppresses identical log lines for logDedupWindow. A process stuck in
@@ -172,10 +184,12 @@ type incomingMessage struct {
 	ImagePath       string          `json:"image_path,omitempty"`
 	WebrtcSignaling json.RawMessage `json:"webrtc_signaling,omitempty"`
 	Code            string          `json:"code,omitempty"`
-	// Action results (plugin → hub), replying to an outgoing "action" message.
-	ActionID string          `json:"action_id,omitempty"`
-	OK       *bool           `json:"ok,omitempty"`
-	Result   json.RawMessage `json:"result,omitempty"`
+	// Action/command results (plugin → hub), replying to an outgoing "action"
+	// or "command" message.
+	ActionID  string          `json:"action_id,omitempty"`
+	CommandID string          `json:"command_id,omitempty"`
+	OK        *bool           `json:"ok,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
 	// Memory heartbeat (plugin → hub): one reading per process, sent by the
 	// runner. It names no plugin, so the host records it and attributes it to the
 	// process's members rather than routing it.
@@ -203,6 +217,7 @@ type outgoingMessage struct {
 	DeviceCapabilities []string            `json:"device_capabilities,omitempty"` // device_event: device capability keys
 	Action             string              `json:"action,omitempty"`              // plugin-defined action name
 	ActionID           string              `json:"action_id,omitempty"`           // correlator for the result
+	CommandID          string              `json:"command_id,omitempty"`          // correlator for a device command
 	Params             map[string]any      `json:"params,omitempty"`              // action parameters
 	Devices            json.RawMessage     `json:"devices,omitempty"`             // device_snapshot: the full graph after a subscribe
 }
@@ -217,7 +232,7 @@ type OAuthTokenData struct {
 
 // NewSandbox creates a Sandbox; it is attached to a host by the manager.
 func NewSandbox(cfg SandboxConfig) *Sandbox {
-	return &Sandbox{cfg: cfg}
+	return &Sandbox{cfg: cfg, readyCh: make(chan bool, 1)}
 }
 
 // setHost points this sandbox at its host (or nil when detached).
@@ -312,6 +327,33 @@ func (s *Sandbox) send(msg outgoingMessage) error {
 	return host.send(s.cfg.PluginID, msg)
 }
 
+// WaitStarted waits for the runner to confirm the plugin loaded, bounded by
+// timeout. A plugin whose start() blocks forever never sends the reply, so it
+// times out instead of being reported as running. Returns nil for Sandboxes not
+// attached to a host (test fixtures).
+func (s *Sandbox) WaitStarted(timeout time.Duration) error {
+	if s.readyCh == nil {
+		return nil
+	}
+	var exited <-chan struct{}
+	if h := s.hostRef(); h != nil {
+		exited = h.Exited()
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case ok := <-s.readyCh:
+		if !ok {
+			return fmt.Errorf("plugin failed to start")
+		}
+		return nil
+	case <-exited:
+		return fmt.Errorf("plugin process exited during startup")
+	case <-timer.C:
+		return fmt.Errorf("plugin did not start within %s", timeout)
+	}
+}
+
 // SetValue sends a command to the plugin's Node.js process.
 func (s *Sandbox) SetValue(deviceID, key string, value any) error {
 	return s.send(outgoingMessage{
@@ -320,6 +362,78 @@ func (s *Sandbox) SetValue(deviceID, key string, value any) error {
 		Key:      key,
 		Value:    value,
 	})
+}
+
+// SendCommand forwards a device command and returns a channel that yields its
+// result: nil when the plugin acknowledged it, or an error when the plugin
+// rejected it or did not answer within timeout. The send itself happens
+// synchronously so consecutive commands keep their order.
+func (s *Sandbox) SendCommand(deviceID, key string, value any, timeout time.Duration) <-chan error {
+	out := make(chan error, 1)
+	id := crypto.RandomID()
+	resCh := make(chan commandResult, 1)
+
+	s.mu.Lock()
+	if s.pendingCommands == nil {
+		s.pendingCommands = make(map[string]chan commandResult)
+	}
+	s.pendingCommands[id] = resCh
+	s.mu.Unlock()
+
+	cleanup := func() {
+		s.mu.Lock()
+		delete(s.pendingCommands, id)
+		s.mu.Unlock()
+	}
+
+	if err := s.send(outgoingMessage{
+		Type:      "command",
+		CommandID: id,
+		DeviceID:  deviceID,
+		Key:       key,
+		Value:     value,
+	}); err != nil {
+		cleanup()
+		out <- err
+		close(out)
+		return out
+	}
+
+	go func() {
+		defer cleanup()
+		defer close(out)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case res := <-resCh:
+			if !res.ok {
+				out <- fmt.Errorf("plugin rejected command %q: %s", key, res.err)
+				return
+			}
+			out <- nil
+		case <-timer.C:
+			out <- fmt.Errorf("plugin did not acknowledge command %q within %s", key, timeout)
+		}
+	}()
+	return out
+}
+
+// resolveCommand delivers a command acknowledgement to the waiting channel, if
+// any. A late answer for a timed-out command is dropped.
+func (s *Sandbox) resolveCommand(id string, ok bool, errMsg string) {
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	ch := s.pendingCommands[id]
+	s.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- commandResult{ok: ok, err: errMsg}:
+	default:
+	}
 }
 
 // SetConfig pushes an updated JSON config string to the running Node process.
@@ -462,6 +576,19 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 				"message", message,
 			)
 		}
+
+	case "started":
+		ok := msg.OK == nil || *msg.OK
+		if s.readyCh != nil {
+			select {
+			case s.readyCh <- ok:
+			default:
+			}
+		}
+
+	case "command_result":
+		ok := msg.OK == nil || *msg.OK
+		s.resolveCommand(msg.CommandID, ok, msg.Error)
 
 	case "action_result":
 		ok := true

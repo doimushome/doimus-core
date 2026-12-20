@@ -322,6 +322,7 @@ func main() {
 	}
 
 	mgr.RestartRunning()
+	mgr.StartLivenessMonitor()
 
 	// ── 7a. OAuth token auto-refresh ───────────────────────────────────────────
 	oauthRefresher := registry.NewOAuthRefresher(store, log, 15*time.Minute, 1*time.Hour, mgr.GetOAuthProvider, func(pluginID string, tokens *registry.OAuthTokens) {

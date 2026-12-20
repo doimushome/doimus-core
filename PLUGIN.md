@@ -745,7 +745,7 @@ Communication: **newline-delimited JSON** over stdin/stdout.
 
 ```json
 { "type": "start",            "plugin_id": "...", "package": "doimus-foo", "config": "<json-string>", "permissions": ["camera"] }
-{ "type": "command",          "plugin_id": "...", "device_id": "uuid", "key": "on", "value": true }
+{ "type": "command",          "plugin_id": "...", "command_id": "n", "device_id": "uuid", "key": "on", "value": true }
 { "type": "webrtc_command",   "plugin_id": "...", "device_id": "uuid", "webrtc_signaling": { "action": "start" } }
 { "type": "action",           "plugin_id": "...", "action": "vendor.link.start", "action_id": "n", "params": {} }
 { "type": "device_event",     "plugin_id": "...", "device_id": "uuid", "source_plugin_id": "...", "device_name": "Living room lamp", "device_type": "light", "device_capabilities": ["on", "brightness"], "state": { "on": true } }
@@ -769,6 +769,8 @@ Communication: **newline-delimited JSON** over stdin/stdout.
 { "type": "webrtc_signaling", "plugin_id": "...", "device_id": "uuid", "webrtc_signaling": { } }
 { "type": "subscribe_events", "plugin_id": "..." }                     // requires devices:read
 { "type": "device_command",   "plugin_id": "...", "device_id": "uuid", "key": "color_temp", "value": 3000 }   // requires devices:write
+{ "type": "started",          "plugin_id": "...", "ok": true }   // reply to start: start() ran (or load failed)
+{ "type": "command_result",   "plugin_id": "...", "command_id": "n", "device_id": "uuid", "key": "on", "ok": true, "error": "..." }
 { "type": "action_result",    "plugin_id": "...", "action_id": "n", "ok": true, "result": { } }
 { "type": "mem",              "plugin_id": "",    "rss": 0, "heap_used": 0, "heap_total": 0 }
 ```
@@ -776,6 +778,14 @@ Communication: **newline-delimited JSON** over stdin/stdout.
 Lines are newline-delimited JSON, capped at **4 MiB** — an oversized line is dropped
 and the loop continues. The outbound buffer holds 256 messages; a full buffer drops
 sends. `webrtc_command` is buffered until the plugin registers its command handler.
+
+Every `command` carries a `command_id` and is answered with exactly one
+`command_result` (ok, or `error` when the handler rejects or none is registered);
+the hub waits up to 15s for that acknowledgement and logs/counts rejections and
+timeouts instead of dropping them silently. `start` is answered with `started`;
+the hub waits up to 20s before marking the plugin running. The 30s `mem` sample
+is also the liveness heartbeat: a plugin that stops reporting for 2 minutes is
+treated as unresponsive and restarted.
 
 ### 2.3 Sandbox Configuration
 
@@ -819,10 +829,10 @@ process with the runner.
 ### 2.4 Plugin Lifecycle
 
 1. **Install**: `npm install` → persist to SQLite → `startPlugin()`
-2. **Start**: Write runner-native.js to temp dir → spawn Node → send `{"type":"start","config":"...","permissions":[...]}`
-3. **Running**: Plugin calls `api.registerDevice()` → Go saves to registry → broadcasts `device_added`
+2. **Start**: Write runner-native.js to temp dir → spawn Node → send `{"type":"start","config":"...","permissions":[...]}` → wait for `started` (20s timeout; load failure or a blocking `start()` marks the plugin error)
+3. **Running**: Plugin calls `api.registerDevice()` → Go saves to registry → broadcasts `device_added`. The 30s `mem` sample doubles as a heartbeat; 2 minutes without one marks the plugin unresponsive and restarts it.
 4. **Config update**: Config saved to SQLite → sandbox stopped → restarted with new config
-5. **Crash**: `OnCrash` callback triggers auto-restart after 5 seconds
+5. **Crash**: `OnCrash` callback triggers auto-restart with exponential backoff (10s → 20s → 40s → 80s → 120s cap)
 6. **Stop/Remove**: Send `{"type":"stop"}` → kill process → cleanup temp files → `npm uninstall`
 
 ### 2.5 State Buffering
@@ -837,6 +847,8 @@ When a plugin sandbox process exits unexpectedly:
    (10s → 20s → 40s → 80s → 120s cap; the counter resets after 10 minutes of stable uptime)
 3. Restart count incremented, persisted, and broadcast via WebSocket
 4. If plugin was removed or disabled during the wait, restart is cancelled
+5. After 10 consecutive failures automatic restarts pause and the plugin is left in
+   `error` with a `plugin_restart_limit` warning until restarted manually (or re-enabled)
 
 ### 2.7 Device Metadata Filtering
 

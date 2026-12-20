@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -591,7 +591,7 @@ func TestUpdateDeviceMeta_NameBoundary(t *testing.T) {
 
 func TestHealthEndpoint(t *testing.T) {
 	app := fiber.New()
-	app.Get("/api/v1/system/health", healthHandler)
+	app.Get("/api/v1/system/health", healthHandler(nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/health", nil)
 	resp, err := app.Test(req, -1)

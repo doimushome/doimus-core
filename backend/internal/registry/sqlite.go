@@ -70,7 +70,13 @@ func NewStore(path string, secret string) (*Store, error) {
 		}
 	}
 
-	db.SetMaxOpenConns(4)
+	if path == ":memory:" {
+		// A SQLite :memory: database is per connection: a pool of several
+		// connections would each see a separate, empty schema. Keep one.
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(4)
+	}
 	s := &Store{
 		db:     db,
 		secret: secret,

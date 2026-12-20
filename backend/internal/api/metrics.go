@@ -64,6 +64,21 @@ func metricsHandlerFunc(reg *registry.Registry, engine *automation.Engine, mgr *
 			b.WriteString("# TYPE doimus_plugins_total gauge\n")
 			b.WriteString("doimus_plugins_total " + strconv.Itoa(len(plugins)) + "\n")
 			b.WriteString("doimus_plugins_running " + strconv.Itoa(running) + "\n")
+			b.WriteString("# HELP doimus_plugin_status Plugin status (1 for the current status).\n")
+			b.WriteString("# TYPE doimus_plugin_status gauge\n")
+			b.WriteString("# HELP doimus_plugin_restart_count Crash restarts of a plugin.\n")
+			b.WriteString("# TYPE doimus_plugin_restart_count counter\n")
+			b.WriteString("# HELP doimus_plugin_commands_failed_total Forwarded commands the plugin rejected, failed or did not acknowledge.\n")
+			b.WriteString("# TYPE doimus_plugin_commands_failed_total counter\n")
+			for _, p := range plugins {
+				label := escapeLabelValue(p.PackageName)
+				status := escapeLabelValue(p.Status)
+				b.WriteString("doimus_plugin_status{plugins=\"" + label + "\",status=\"" + status + "\"} 1\n")
+				b.WriteString("doimus_plugin_restart_count{plugins=\"" + label + "\"} " + strconv.Itoa(p.RestartCount) + "\n")
+				if sent, failed, _ := mgr.CommandStats(p.ID); sent > 0 {
+					b.WriteString("doimus_plugin_commands_failed_total{plugins=\"" + label + "\"} " + strconv.FormatUint(failed, 10) + "\n")
+				}
+			}
 		}
 
 		// Per-plugin-process memory, as reported by each runner. One process runs

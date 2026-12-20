@@ -15,8 +15,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/doimus/backend/internal/automation"
@@ -330,6 +332,22 @@ type Manager struct {
 	// logWriter persists plugin log lines asynchronously (see log_persist.go),
 	// so a log line survives an app restart.
 	logWriter *pluginLogWriter
+
+	// commandStats counts command deliveries per plugin for health and metrics.
+	commandStatsMu sync.Mutex
+	commandStats   map[string]*commandStat
+
+	// stopping is set by StopAll so plugin exits during hub shutdown do not
+	// schedule crash restarts.
+	stopping bool
+}
+
+// commandStat is one plugin's command delivery counters.
+type commandStat struct {
+	sent      uint64
+	failed    uint64
+	lastError string
+	lastAt    time.Time
 }
 
 const (
@@ -354,6 +372,23 @@ type commandTokens struct {
 	warnedAt time.Time
 }
 
+const (
+	// pluginStartupTimeout bounds how long the hub waits for the runner to
+	// confirm a plugin loaded before treating the start as failed.
+	pluginStartupTimeout = 20 * time.Second
+	// pluginHeartbeatTimeout is how long a running plugin may go without a
+	// memory sample from the runner before it is treated as unresponsive. The
+	// runner reports every 30s; a blocked event loop stops the timer.
+	pluginHeartbeatTimeout = 2 * time.Minute
+	// maxPluginRestarts caps consecutive automatic restarts. A plugin that
+	// keeps failing is left in error with a warning instead of restarting
+	// forever.
+	maxPluginRestarts = 10
+	// commandAckTimeout bounds how long a forwarded command waits for the
+	// plugin's acknowledgement.
+	commandAckTimeout = 15 * time.Second
+)
+
 // crashBackoff returns the restart delay for a given restart count (1-based).
 // Exponential backoff, doubled per crash and capped at 2 minutes:
 // 10s → 20s → 40s → 80s → 120s. A crash count reset after 10 minutes of stable
@@ -367,6 +402,164 @@ func crashBackoff(n int) time.Duration {
 		d = 120 * time.Second
 	}
 	return d
+}
+
+// handlePluginFailure records a crash or unresponsive plugin and schedules an
+// automatic restart with backoff. After maxPluginRestarts consecutive failures
+// the plugin is left in error with a surfaced warning instead of looping.
+func (m *Manager) handlePluginFailure(pluginID, errMsg, kind string) {
+	m.mu.RLock()
+	stopping := m.stopping
+	m.mu.RUnlock()
+	if stopping {
+		m.log.Debug("ignoring plugin failure during shutdown",
+			"plugin_id", pluginID, "reason", kind, "error", errMsg)
+		return
+	}
+	m.log.Error("plugin sandbox "+kind, "plugin_id", pluginID, "error", errMsg)
+	m.setStatus(pluginID, "error", errMsg)
+
+	now := time.Now()
+	m.mu.Lock()
+	current, stillExists := m.plugins[pluginID]
+	restartCount := 0
+	capped := false
+	if stillExists {
+		// Reset the restart count if the plugin ran stably for 10+ minutes.
+		// A zero LastCrash (first failure after boot, where the persisted count
+		// was reloaded from disk) must NOT reset it or crash-loop protection is
+		// lost across hub restarts.
+		if !current.LastCrash.IsZero() && now.Sub(current.LastCrash) > 10*time.Minute {
+			current.RestartCount = 0
+		}
+		if current.RestartCount >= maxPluginRestarts {
+			capped = true
+			restartCount = current.RestartCount
+		} else {
+			current.RestartCount++
+			current.LastCrash = now
+			restartCount = current.RestartCount
+		}
+		delete(m.sandboxes, pluginID)
+	}
+	m.mu.Unlock()
+
+	if !stillExists {
+		return
+	}
+	if err := m.store.SetPluginRestartCount(pluginID, restartCount); err != nil {
+		m.log.Warn("failed to persist plugin restart count", "plugin_id", pluginID, "error", err)
+	}
+	if capped {
+		m.log.Error("plugin restart limit reached; automatic restart paused",
+			"plugin_id", pluginID, "restart_count", restartCount)
+		m.setStatus(pluginID, "error",
+			fmt.Sprintf("%s; restart limit reached (%d) — restart the plugin manually", errMsg, restartCount))
+		m.setWarning(pluginID, "plugin_restart_limit",
+			fmt.Sprintf("Plugin failed %d times in a row; automatic restarts are paused. Restart it manually after checking the logs.", restartCount))
+		return
+	}
+
+	delay := crashBackoff(restartCount)
+	m.log.Info("restarting "+kind+" plugin",
+		"plugin_id", pluginID,
+		"restart_count", restartCount,
+		"backoff", delay)
+
+	time.AfterFunc(delay, func() {
+		m.mu.RLock()
+		latest := m.plugins[pluginID]
+		m.mu.RUnlock()
+
+		// Plugin may have been disabled while the backoff was pending.
+		if latest == nil || !latest.Enabled {
+			return
+		}
+
+		m.setStatus(pluginID, "stopped", "")
+		if err2 := m.startPlugin(latest); err2 != nil {
+			m.log.Error("plugin restart failed", "plugin_id", pluginID, "error", err2)
+			return
+		}
+		m.hub.Broadcast("plugin_restarted", map[string]any{
+			"plugin_id":     pluginID,
+			"restart_count": restartCount,
+		})
+	})
+}
+
+// clearRestartLimitWarning removes the pause warning once a plugin is running
+// again (manual restart, re-enable, or a successful boot start).
+func (m *Manager) clearRestartLimitWarning(pluginID string) {
+	m.mu.RLock()
+	p := m.plugins[pluginID]
+	code := ""
+	if p != nil {
+		code = p.WarningCode
+	}
+	m.mu.RUnlock()
+	if code == "plugin_restart_limit" {
+		m.setWarning(pluginID, "", "")
+	}
+}
+
+// StartLivenessMonitor watches running plugins for a stalled Node event loop.
+// The runner reports a memory sample every 30s; a plugin that stops reporting
+// is treated as unresponsive and restarted. Call once from main after plugins
+// start. No-op in tests that never call it.
+func (m *Manager) StartLivenessMonitor() {
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			m.checkPluginLiveness()
+		}
+	}()
+}
+
+func (m *Manager) checkPluginLiveness() {
+	type running struct {
+		id      string
+		sb      *Sandbox
+		started time.Time
+	}
+	m.mu.RLock()
+	entries := make([]running, 0, len(m.sandboxes))
+	for id, sb := range m.sandboxes {
+		started := time.Time{}
+		if p, ok := m.plugins[id]; ok && p != nil {
+			started = p.LastStarted
+		}
+		entries = append(entries, running{id: id, sb: sb, started: started})
+	}
+	m.mu.RUnlock()
+
+	now := time.Now()
+	for _, e := range entries {
+		if e.sb == nil {
+			continue
+		}
+		host := e.sb.hostRef()
+		if host == nil {
+			continue
+		}
+		_, _, at := host.MemSample()
+		last := at
+		if last.IsZero() {
+			last = e.started
+		}
+		if last.IsZero() || now.Sub(last) <= pluginHeartbeatTimeout {
+			continue
+		}
+		m.log.Error("plugin unresponsive: no heartbeat",
+			"plugin_id", e.id,
+			"last_heartbeat", last,
+			"timeout", pluginHeartbeatTimeout)
+		e.sb.Stop()
+		m.handlePluginFailure(e.id,
+			fmt.Sprintf("plugin unresponsive for %s (no heartbeat)", now.Sub(last).Round(time.Second)),
+			"unresponsive")
+	}
 }
 
 // restartOnLogPatterns are error patterns in plugin log output that trigger a sandbox
@@ -626,15 +819,48 @@ func sweepStaleHostDirs(log *slog.Logger) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	matches, err := filepath.Glob(filepath.Join(os.TempDir(), "doimus-*"))
+	matches, err := filepath.Glob(filepath.Join(os.TempDir(), "doimus-host-*"))
 	if err != nil {
 		return
 	}
 	for _, dir := range matches {
+		// Never remove a host dir belonging to a live process: another hub
+		// (or a parallel test binary) may be running plugins from it. Only
+		// dirs whose owning pid is gone are stale residue.
+		if pid, ok := hostDirPID(filepath.Base(dir)); ok && processAlive(pid) {
+			continue
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			log.Warn("failed to remove stale plugin host dir", "dir", dir, "error", err)
 		}
 	}
+}
+
+// hostDirPID extracts the owning hub pid from a doimus-host-<pid>-<nanos>
+// directory name.
+func hostDirPID(name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, "doimus-host-")
+	if !ok {
+		return 0, false
+	}
+	pidStr, _, ok := strings.Cut(rest, "-")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+// processAlive reports whether pid currently exists.
+func processAlive(pid int) bool {
+	if pid == os.Getpid() {
+		return true
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // NewManager creates a Manager and reloads persisted plugins from the store.
@@ -1049,10 +1275,12 @@ func (m *Manager) installNodeDeps(pluginDir string, pinned bool) ([]byte, error)
 	if m.installDeps != nil {
 		return m.installDeps(pluginDir, pinned)
 	}
-	cmd := exec.Command("npm", "install", "--ignore-scripts", "--prefix", pluginDir)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "npm", "install", "--ignore-scripts", "--prefix", pluginDir)
 	if pinned {
 		if _, err := os.Stat(filepath.Join(pluginDir, "package-lock.json")); err == nil {
-			cmd = exec.Command("npm", "ci", "--ignore-scripts", "--prefix", pluginDir)
+			cmd = exec.CommandContext(ctx, "npm", "ci", "--ignore-scripts", "--prefix", pluginDir)
 		}
 	}
 	return cmd.CombinedOutput()
@@ -1114,6 +1342,7 @@ func (m *Manager) registerLocalPlugin(manifest *localPluginManifest, linkPath, d
 // StopAll gracefully stops all running plugin sandboxes.
 func (m *Manager) StopAll() {
 	m.mu.Lock()
+	m.stopping = true
 	sandboxes := make([]*Sandbox, 0, len(m.sandboxes))
 	for _, sb := range m.sandboxes {
 		sandboxes = append(sandboxes, sb)
@@ -2885,59 +3114,7 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		OnEventSubscribe: m.deviceSnapshotJSON,
 		OnDeviceCommand:  m.handleDeviceCommand,
 		OnCrash: func(err error) {
-			pluginID := p.ID
-			now := time.Now()
-			m.log.Error("plugin sandbox crashed", "plugin_id", pluginID, "error", err)
-			m.setStatus(pluginID, "error", err.Error())
-
-			m.mu.Lock()
-			current, stillExists := m.plugins[pluginID]
-			if stillExists {
-				// Reset restart count if the plugin ran stably for 10+ minutes.
-				if current.LastCrash.IsZero() || now.Sub(current.LastCrash) > 10*time.Minute {
-					current.RestartCount = 0
-				}
-				current.RestartCount++
-				current.LastCrash = now
-				delete(m.sandboxes, pluginID)
-			}
-			restartCount := current.RestartCount
-			m.mu.Unlock()
-
-			if !stillExists {
-				return
-			}
-			if err := m.store.SetPluginRestartCount(pluginID, restartCount); err != nil {
-				m.log.Warn("failed to persist plugin restart count", "plugin_id", pluginID, "error", err)
-			}
-
-			delay := crashBackoff(current.RestartCount)
-			m.log.Info("restarting crashed plugin",
-				"plugin_id", pluginID,
-				"restart_count", current.RestartCount,
-				"backoff", delay)
-
-			time.AfterFunc(delay, func() {
-				m.mu.RLock()
-				latest := m.plugins[pluginID]
-				m.mu.RUnlock()
-
-				// Plugin may have been disabled while the crash-backoff was pending.
-				if latest == nil || !latest.Enabled {
-					return
-				}
-
-				m.setStatus(pluginID, "stopped", "")
-
-				if err2 := m.startPlugin(latest); err2 != nil {
-					m.log.Error("plugin restart failed", "plugin_id", pluginID, "error", err2)
-					return
-				}
-				m.hub.Broadcast("plugin_restarted", map[string]any{
-					"plugin_id":     pluginID,
-					"restart_count": current.RestartCount,
-				})
-			})
+			m.handlePluginFailure(p.ID, err.Error(), "crashed")
 		},
 		OnWebrtcSignaling: func(pluginID, deviceID string, data json.RawMessage) {
 			m.log.Debug("broadcasting webrtc_signaling",
@@ -2976,6 +3153,13 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		m.setStatus(p.ID, "error", err.Error())
 		return err
 	}
+	// Wait for the runner to confirm the plugin loaded. A plugin whose start()
+	// blocks never answers and is killed instead of being reported running.
+	if err := sb.WaitStarted(pluginStartupTimeout); err != nil {
+		sb.Stop()
+		m.setStatus(p.ID, "error", err.Error())
+		return err
+	}
 
 	// Record start time for uptime tracking.
 	p.LastStarted = time.Now()
@@ -2995,6 +3179,7 @@ func (m *Manager) startPlugin(p *Plugin) error {
 	m.mu.Unlock()
 
 	_ = m.store.SetPluginStatus(p.ID, "running", "")
+	m.clearRestartLimitWarning(p.ID)
 	return nil
 }
 
@@ -3173,14 +3358,64 @@ func (m *Manager) SetValueToDevice(deviceID, key string, value any) {
 	m.mu.RUnlock()
 
 	if !ok {
-		return // sandbox not running
-	}
-
-	if err := sb.SetValue(deviceID, key, value); err != nil {
-		m.log.Warn("failed to send set_value to plugin sandbox",
+		m.recordCommand(device.PluginID, true, "plugin sandbox not running")
+		m.log.Error("command dropped: plugin sandbox not running",
 			"plugin_id", device.PluginID,
 			"device_id", deviceID,
-			"error", err)
+			"key", key)
+		return
+	}
+
+	// Forward synchronously (preserving command order), then log the plugin's
+	// acknowledgement or failure asynchronously so the API stays responsive.
+	resultCh := sb.SendCommand(deviceID, key, value, commandAckTimeout)
+	go func() {
+		err := <-resultCh
+		if err != nil {
+			m.recordCommand(device.PluginID, true, err.Error())
+			m.log.Warn("plugin command failed",
+				"plugin_id", device.PluginID,
+				"device_id", deviceID,
+				"key", key,
+				"error", err)
+			return
+		}
+		m.recordCommand(device.PluginID, false, "")
+		m.log.Debug("plugin command acknowledged",
+			"plugin_id", device.PluginID,
+			"device_id", deviceID,
+			"key", key)
+	}()
+}
+
+// CommandStats returns the plugin's command delivery counters: sent, failed,
+// and the most recent failure message.
+func (m *Manager) CommandStats(pluginID string) (sent, failed uint64, lastError string) {
+	m.commandStatsMu.Lock()
+	defer m.commandStatsMu.Unlock()
+	st := m.commandStats[pluginID]
+	if st == nil {
+		return 0, 0, ""
+	}
+	return st.sent, st.failed, st.lastError
+}
+
+func (m *Manager) recordCommand(pluginID string, failed bool, errMsg string) {
+	m.commandStatsMu.Lock()
+	defer m.commandStatsMu.Unlock()
+	if m.commandStats == nil {
+		m.commandStats = make(map[string]*commandStat)
+	}
+	st := m.commandStats[pluginID]
+	if st == nil {
+		st = &commandStat{}
+		m.commandStats[pluginID] = st
+	}
+	st.sent++
+	if failed {
+		st.failed++
+		st.lastError = errMsg
+		st.lastAt = time.Now()
 	}
 }
 

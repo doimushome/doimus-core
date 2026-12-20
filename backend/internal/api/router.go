@@ -311,7 +311,7 @@ func SetupRoutes(
 	app.Get("/metrics", jwtMiddleware(jwtSecret, auth), metricsHandlerFunc(reg, eng, mgr, startTime))
 
 	// Public endpoints (no JWT required)
-	app.Get("/api/v1/system/health", healthHandler)
+	app.Get("/api/v1/system/health", healthHandler(mgr))
 	// First-run only: the pairing PIN, so the app can show it to a first-time
 	// user during Wi-Fi setup (see setupPinHandler). Permanently closed by the
 	// first successful pairing.
@@ -799,8 +799,28 @@ func refreshWithRefreshToken(c *fiber.Ctx, secret string, store *registry.Store,
 
 // ─── System handlers ─────────────────────────────────────────────────────────
 
-func healthHandler(c *fiber.Ctx) error {
-	return c.JSON(apiResponse{Data: fiber.Map{"status": "ok"}})
+// healthHandler answers the liveness probe. It always returns 200 with
+// status "ok" so the Docker healthcheck and board supervisor do not restart
+// the container over a plugin fault; plugin error/installing counts are
+// included for monitors that want to see degradation.
+func healthHandler(mgr *plugin.Manager) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		data := fiber.Map{"status": "ok"}
+		if mgr != nil {
+			errCount, installing := 0, 0
+			for _, p := range mgr.GetAll() {
+				switch p.Status {
+				case "error":
+					errCount++
+				case "installing":
+					installing++
+				}
+			}
+			data["plugins_error"] = errCount
+			data["plugins_installing"] = installing
+		}
+		return c.JSON(apiResponse{Data: data})
+	}
 }
 
 func pairHandler(ph *pinHolder, secret string, ps *pairState, store *registry.Store, log *slog.Logger) fiber.Handler {

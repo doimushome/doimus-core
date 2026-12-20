@@ -30,6 +30,9 @@ type Host struct {
 	tmpDir     string
 	runnerPath string
 	stopped    bool
+	// exited is closed when the Node process exits, so startup waits do not
+	// hang until their timeout when the process dies early.
+	exited chan struct{}
 
 	nodePath   string
 	nodeHeapMB int
@@ -67,8 +70,14 @@ func newHost(cfg SandboxConfig) *Host {
 		installDir: cfg.InstallDir,
 		dataDir:    cfg.DataDir,
 		credential: currentPluginCredential(),
+		exited:     make(chan struct{}),
 		log:        log,
 	}
+}
+
+// Exited returns a channel closed when the child process exits.
+func (h *Host) Exited() <-chan struct{} {
+	return h.exited
 }
 
 // IsStopped reports whether the process has been shut down.
@@ -97,7 +106,7 @@ func (h *Host) MemSample() (rss, heapUsed uint64, at time.Time) {
 
 // Start writes the runner and launches the Node process.
 func (h *Host) Start() error {
-	tmpDir := filepath.Join(os.TempDir(), fmt.Sprintf("doimus-host-%d", time.Now().UnixNano()))
+	tmpDir := filepath.Join(os.TempDir(), fmt.Sprintf("doimus-host-%d-%d", os.Getpid(), time.Now().UnixNano()))
 	if err := os.MkdirAll(tmpDir, 0700); err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
@@ -500,10 +509,20 @@ func (h *Host) waitLoop() {
 	h.mu.Lock()
 	wasStopped := h.stopped
 	sb := h.sandbox
+	exited := h.exited
 	h.mu.Unlock()
+	if exited != nil {
+		close(exited)
+	}
 
 	if wasStopped {
 		return // intentional stop; do not trigger OnCrash.
+	}
+	if isTerminationSignal(err) {
+		// SIGINT/SIGTERM on the child means the host or process group is being
+		// stopped (dev hot reload, container/service stop), not a plugin crash.
+		h.log.Debug("plugin process terminated by signal", "error", err)
+		return
 	}
 
 	if err == nil {
@@ -512,6 +531,25 @@ func (h *Host) waitLoop() {
 	if sb != nil {
 		h.crash(sb, err)
 	}
+}
+
+// isTerminationSignal reports whether the process exited because it received
+// SIGINT/SIGTERM/SIGHUP — the signals a supervisor sends to stop a process
+// group — as opposed to crashing or exiting on its own.
+func isTerminationSignal(err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return false
+	}
+	ws, ok := exitErr.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() {
+		return false
+	}
+	switch ws.Signal() {
+	case syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP:
+		return true
+	}
+	return false
 }
 
 // crash reports a process exit to the plugin, recovering from a panic in the

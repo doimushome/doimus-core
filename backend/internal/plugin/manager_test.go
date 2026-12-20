@@ -3,7 +3,7 @@ package plugin
 import (
 	"bytes"
 	"encoding/json"
-"log/slog"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,14 +80,14 @@ func TestUpdateConfig(t *testing.T) {
 	}
 
 	m := &Manager{
-		plugins:      make(map[string]*Plugin),
-		sandboxes:    make(map[string]*Sandbox),
-		store:        store,
-		reg:          reg,
-		hub:          mockHub{},
-		nodePath:     "node",
-		installDir:   "/tmp",
-		log:          slog.New(slog.DiscardHandler),
+		plugins:    make(map[string]*Plugin),
+		sandboxes:  make(map[string]*Sandbox),
+		store:      store,
+		reg:        reg,
+		hub:        mockHub{},
+		nodePath:   "node",
+		installDir: "/tmp",
+		log:        slog.New(slog.DiscardHandler),
 	}
 
 	initialCfg := map[string]any{"port": "/dev/ttyUSB1"}
@@ -175,16 +175,38 @@ func TestSetEnabledLifecycle(t *testing.T) {
 		t.Fatalf("new registry: %v", err)
 	}
 
-	m := &Manager{
-		plugins:      make(map[string]*Plugin),
-		sandboxes:    make(map[string]*Sandbox),
-		store:        store,
-		reg:          reg,
-		hub:          mockHub{},
-		nodePath:     "node",
-		installDir:   "/tmp",
-		log:          slog.New(slog.DiscardHandler),
+	installDir := t.TempDir()
+	pluginDir := filepath.Join(installDir, "doimus-enabled")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir plugin dir: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "package.json"),
+		[]byte(`{"name":"doimus-enabled","version":"1.0.0","main":"index.js"}`), 0o644); err != nil {
+		t.Fatalf("write package.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "index.js"),
+		[]byte(`module.exports = { start() {}, stop() {} };`), 0o644); err != nil {
+		t.Fatalf("write index.js: %v", err)
+	}
+
+	m := &Manager{
+		plugins:    make(map[string]*Plugin),
+		sandboxes:  make(map[string]*Sandbox),
+		store:      store,
+		reg:        reg,
+		hub:        mockHub{},
+		nodePath:   "node",
+		installDir: installDir,
+		log:        slog.New(slog.DiscardHandler),
+	}
+	t.Cleanup(func() {
+		m.mu.Lock()
+		for id, sb := range m.sandboxes {
+			sb.Stop()
+			delete(m.sandboxes, id)
+		}
+		m.mu.Unlock()
+	})
 
 	row := registry.PluginRow{
 		ID:          pluginID,
@@ -271,14 +293,14 @@ func TestRestartRunningSkipsDisabled(t *testing.T) {
 	}
 
 	m := &Manager{
-		plugins:      make(map[string]*Plugin),
-		sandboxes:    make(map[string]*Sandbox),
-		store:        store,
-		reg:          reg,
-		hub:          mockHub{},
-		nodePath:     "node",
-		installDir:   "/tmp",
-		log:          slog.New(slog.DiscardHandler),
+		plugins:    make(map[string]*Plugin),
+		sandboxes:  make(map[string]*Sandbox),
+		store:      store,
+		reg:        reg,
+		hub:        mockHub{},
+		nodePath:   "node",
+		installDir: "/tmp",
+		log:        slog.New(slog.DiscardHandler),
 	}
 
 	m.plugins[enabledID] = &Plugin{
@@ -655,15 +677,8 @@ func TestInstall_GitClone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(remoteDir, "package.json"), []byte(pkg), 0644); err != nil {
 		t.Fatal(err)
 	}
-	// Provide a minimal index.js so Node doesn't hang waiting for a real plugin.
-	indexJS := `// test plugin — exits immediately
-const rl = require("readline");
-const iface = rl.createInterface({input:process.stdin});
-iface.on("line", (line) => {
-  const msg = JSON.parse(line);
-  if (msg.type === "init") process.exit(0);
-});
-setTimeout(() => process.exit(0), 1000);
+	// Provide a minimal plugin so the runner can load it.
+	indexJS := `module.exports = { start() {}, stop() {} };
 `
 	if err := os.WriteFile(filepath.Join(remoteDir, "index.js"), []byte(indexJS), 0644); err != nil {
 		t.Fatal(err)
@@ -679,14 +694,14 @@ setTimeout(() => process.exit(0), 1000);
 	}
 
 	m := &Manager{
-		plugins:      make(map[string]*Plugin),
-		sandboxes:    make(map[string]*Sandbox),
-		store:        store,
-		reg:          reg,
-		hub:          mockHub{},
-		nodePath:     "node",
-		installDir:   installDir,
-		log:          slog.New(slog.DiscardHandler),
+		plugins:    make(map[string]*Plugin),
+		sandboxes:  make(map[string]*Sandbox),
+		store:      store,
+		reg:        reg,
+		hub:        mockHub{},
+		nodePath:   "node",
+		installDir: installDir,
+		log:        slog.New(slog.DiscardHandler),
 	}
 
 	// Clean up sandbox goroutines after the test.
@@ -765,15 +780,8 @@ func TestUpdate_GitPull(t *testing.T) {
 	// Create a second commit with a bumped version and updated index.js.
 	pkg2 := `{"name":"doimus-update-test","version":"1.1.0","main":"index.js"}`
 	os.WriteFile(filepath.Join(remoteDir, "package.json"), []byte(pkg2), 0644)
-	// index.js is unchanged between versions — still exits cleanly.
-	indexJS2 := `// test plugin — exits immediately
-const rl = require("readline");
-const iface = rl.createInterface({input:process.stdin});
-iface.on("line", (line) => {
-  const msg = JSON.parse(line);
-  if (msg.type === "init") process.exit(0);
-});
-setTimeout(() => process.exit(0), 1000);
+	// index.js is unchanged between versions.
+	indexJS2 := `module.exports = { start() {}, stop() {} };
 `
 	os.WriteFile(filepath.Join(remoteDir, "index.js"), []byte(indexJS2), 0644)
 	exec.Command("git", "-C", remoteDir, "add", ".").Run()
@@ -816,14 +824,14 @@ setTimeout(() => process.exit(0), 1000);
 	}
 
 	m := &Manager{
-		plugins:      make(map[string]*Plugin),
-		sandboxes:    make(map[string]*Sandbox),
-		store:        store,
-		reg:          reg,
-		hub:          mockHub{},
-		nodePath:     "node",
-		installDir:   installDir,
-		log:          slog.New(slog.DiscardHandler),
+		plugins:    make(map[string]*Plugin),
+		sandboxes:  make(map[string]*Sandbox),
+		store:      store,
+		reg:        reg,
+		hub:        mockHub{},
+		nodePath:   "node",
+		installDir: installDir,
+		log:        slog.New(slog.DiscardHandler),
 	}
 
 	m.plugins[pluginID] = &Plugin{
@@ -893,14 +901,14 @@ func testManagerWithInstallDir(t *testing.T, installDir string) *Manager {
 		t.Fatalf("new registry: %v", err)
 	}
 	return &Manager{
-		plugins:      make(map[string]*Plugin),
-		sandboxes:    make(map[string]*Sandbox),
-		store:        store,
-		reg:          reg,
-		hub:          mockHub{},
-		nodePath:     "node",
-		installDir:   installDir,
-		log:          slog.New(slog.DiscardHandler),
+		plugins:    make(map[string]*Plugin),
+		sandboxes:  make(map[string]*Sandbox),
+		store:      store,
+		reg:        reg,
+		hub:        mockHub{},
+		nodePath:   "node",
+		installDir: installDir,
+		log:        slog.New(slog.DiscardHandler),
 	}
 }
 

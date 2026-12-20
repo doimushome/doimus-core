@@ -457,9 +457,14 @@ rl.on("line", (line) => {
         snapshotHandler: null,
         pendingCommands: [],
       });
-      if (loadPlugin(pluginId, packageName)) {
+      const loaded = loadPlugin(pluginId, packageName);
+      if (loaded) {
         logFn(pluginId, "info", `Plugin ${packageName} started`);
       }
+      // The hub waits for this before reporting the plugin as running, so a
+      // plugin whose start() blocks (or fails to load) surfaces as a startup
+      // error instead of a silently wedged "running" plugin.
+      send({ type: "started", plugin_id: pluginId, ok: loaded });
       break;
     }
 
@@ -487,18 +492,40 @@ rl.on("line", (line) => {
 
     case "command": {
       const st = plugins.get(pluginId);
-      if (st && st.commandHandler && msg.device_id) {
-        // commandHandler may be async — catch both sync and async errors.
-        Promise.resolve()
-          .then(() => st.commandHandler(msg.device_id, msg.key, msg.value))
-          .catch((e) => {
-            send({
-              type: "error",
-              plugin_id: pluginId,
-              message: `Command handler error: ${e}`,
-            });
-          });
+      const reply = (ok, error) =>
+        send({
+          type: "command_result",
+          plugin_id: pluginId,
+          command_id: msg.command_id,
+          device_id: msg.device_id,
+          key: msg.key,
+          ok,
+          error: error || undefined,
+        });
+      if (!st || typeof st.commandHandler !== "function" || !msg.device_id) {
+        reply(
+          false,
+          !st
+            ? "plugin is not running"
+            : !msg.device_id
+              ? "missing device_id"
+              : "plugin has no command handler",
+        );
+        break;
       }
+      // commandHandler may be async — acknowledge success or report the error
+      // so the hub can distinguish "sent" from "applied".
+      Promise.resolve()
+        .then(() => st.commandHandler(msg.device_id, msg.key, msg.value))
+        .then(() => reply(true))
+        .catch((e) => {
+          reply(false, String((e && e.message) || e));
+          send({
+            type: "error",
+            plugin_id: pluginId,
+            message: `Command handler error: ${e}`,
+          });
+        });
       break;
     }
 
