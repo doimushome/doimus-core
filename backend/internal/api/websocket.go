@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/doimus/backend/internal/automation"
+	"github.com/doimus/backend/internal/diagnostics"
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/registry"
 	"github.com/gofiber/fiber/v2"
@@ -146,7 +147,7 @@ func (h *Hub) writePump(c *client) {
 // WSHandler returns the Fiber handler for the /ws endpoint.
 // Authentication (JWT token query param) must be validated in the Upgrade middleware.
 // On connect, a sync event is immediately sent with the full current state.
-func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *plugin.Manager, log *slog.Logger, startTime time.Time) fiber.Handler {
+func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *plugin.Manager, store *registry.Store, log *slog.Logger, startTime time.Time) fiber.Handler {
 	return fiberws.New(func(c *fiberws.Conn) {
 		// SC-P3-01: limit incoming messages to 1MB to prevent abuse.
 		c.Conn.SetReadLimit(1024 * 1024)
@@ -185,7 +186,10 @@ func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *pl
 		runtime.ReadMemStats(&ms)
 		memMB := float64(ms.Alloc) / 1024 / 1024
 		rssMB := rssMb()
-		healthStatus, healthIssues := buildHealthSummary(mgr, memMB, float64(LastCpuPercent.Load())/100)
+		report := diagnostics.Run(store, reg, mgr)
+		healthStatus, healthIssues := buildHealthSummary(
+			mgr, memMB, float64(LastCpuPercent.Load())/100, diagnosticsHealthIssues(report)...,
+		)
 
 		syncMsg, err := json.Marshal(WSEvent{
 			Event: "sync",

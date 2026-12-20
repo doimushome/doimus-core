@@ -20,6 +20,7 @@ import (
 	"github.com/doimus/backend/internal/automation"
 	"github.com/doimus/backend/internal/catalog"
 	"github.com/doimus/backend/internal/crypto"
+	"github.com/doimus/backend/internal/diagnostics"
 	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/mcp"
 	"github.com/doimus/backend/internal/plugin"
@@ -298,7 +299,7 @@ func SetupRoutes(
 		}
 		return fiber.ErrUpgradeRequired
 	})
-	app.Get("/ws", WSHandler(hub, reg, eng, mgr, log, startTime))
+	app.Get("/ws", WSHandler(hub, reg, eng, mgr, store, log, startTime))
 
 	// OAuth state for CSRF protection
 	oAuthState := newOAuthState()
@@ -392,7 +393,8 @@ func SetupRoutes(
 	}
 
 	// System
-	v1.Get("/system/info", systemInfoHandler(reg, mgr, eng, startTime))
+	v1.Get("/system/info", systemInfoHandler(store, reg, mgr, eng, startTime))
+	v1.Get("/system/diagnostics", diagnosticsHandler(store, reg, mgr))
 	v1.Post("/system/restart", restartHandler(log))
 	v1.Post("/system/poweroff", poweroffHandler(log))
 	v1.Get("/system/ssh", getSSHHandler(log))
@@ -896,7 +898,7 @@ func issueJWTWithScope(secret, scope string) (string, error) {
 	return token.SignedString([]byte(secret))
 }
 
-func systemInfoHandler(reg *registry.Registry, mgr *plugin.Manager, eng *automation.Engine, startTime time.Time) fiber.Handler {
+func systemInfoHandler(store *registry.Store, reg *registry.Registry, mgr *plugin.Manager, eng *automation.Engine, startTime time.Time) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
@@ -907,7 +909,10 @@ func systemInfoHandler(reg *registry.Registry, mgr *plugin.Manager, eng *automat
 			tzName = eng.TimezoneName()
 		}
 
-		healthStatus, healthIssues := buildHealthSummary(mgr, memMB, float64(LastCpuPercent.Load())/100)
+		report := diagnostics.Run(store, reg, mgr)
+		healthStatus, healthIssues := buildHealthSummary(
+			mgr, memMB, float64(LastCpuPercent.Load())/100, diagnosticsHealthIssues(report)...,
+		)
 
 		return ok(c, fiber.Map{
 			"version":        Version,
@@ -925,8 +930,8 @@ func systemInfoHandler(reg *registry.Registry, mgr *plugin.Manager, eng *automat
 	}
 }
 
-func buildHealthSummary(mgr *plugin.Manager, memMB float64, cpuPercent float64) (string, []string) {
-	issues := make([]string, 0, 4)
+func buildHealthSummary(mgr *plugin.Manager, memMB float64, cpuPercent float64, extraIssues ...string) (string, []string) {
+	issues := make([]string, 0, 4+len(extraIssues))
 	pluginErrorCount := 0
 	pluginInstallingCount := 0
 
@@ -955,6 +960,7 @@ func buildHealthSummary(mgr *plugin.Manager, memMB float64, cpuPercent float64) 
 			issues = append(issues, fmt.Sprintf("%d plugins installing", pluginInstallingCount))
 		}
 	}
+	issues = append(issues, extraIssues...)
 	if memMB > 400 {
 		issues = append(issues, "High memory usage")
 	}
