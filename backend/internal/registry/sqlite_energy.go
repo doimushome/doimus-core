@@ -191,44 +191,6 @@ func (s *Store) GetMonthlyTotals(year, month int) (map[string]float64, error) {
 	return out, rows.Err()
 }
 
-// DeviceDailyTotal is one device's kWh on one day of a month.
-type DeviceDailyTotal struct {
-	DeviceID string
-	Day      int
-	KWh      float64
-}
-
-// GetDailyTotals returns every device's daily kWh totals for a month.
-func (s *Store) GetDailyTotals(year, month int) ([]DeviceDailyTotal, error) {
-	rows, err := s.db.Query(`
-		SELECT device_id, day, energy_kwh
-		FROM device_daily_energy
-		WHERE day LIKE ? || '-%'
-		ORDER BY day ASC
-	`, fmt.Sprintf("%04d-%02d", year, month))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []DeviceDailyTotal
-	for rows.Next() {
-		var id, day string
-		var kwh float64
-		if err := rows.Scan(&id, &day, &kwh); err != nil {
-			return nil, err
-		}
-		if len(day) < 10 {
-			continue
-		}
-		d, err := time.Parse("2006-01-02", day)
-		if err != nil {
-			continue
-		}
-		out = append(out, DeviceDailyTotal{DeviceID: id, Day: d.Day(), KWh: kwh})
-	}
-	return out, rows.Err()
-}
-
 // GetDailyEnergy returns daily energy totals for a device within a given
 // year/month, ordered by day ascending.
 func (s *Store) GetDailyEnergy(deviceID string, year, month int) ([]DailyEnergy, error) {

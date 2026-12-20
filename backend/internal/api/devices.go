@@ -10,7 +10,6 @@ import (
 
 	"github.com/doimus/backend/internal/automation"
 	"github.com/doimus/backend/internal/capability"
-	"github.com/doimus/backend/internal/coerce"
 	"github.com/doimus/backend/internal/entitlement"
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/registry"
@@ -338,27 +337,14 @@ func (h *devicesHandler) applyDailyTariff(deviceID string, entries []registry.Da
 func (h *devicesHandler) effectivePrice(deviceID string) float64 {
 	device, err := h.reg.GetByID(deviceID)
 	if err == nil && device != nil {
-		if price, ok := coerce.Float(device.State["tariff_price_per_kwh"]); ok && usablePrice(price) {
-			return price
-		}
+		return deviceEnergyPrice(device, h.energyPrice())
 	}
 	return h.energyPrice()
 }
 
 // energyPrice returns the configured hub-wide price per kWh, or 0 when unset.
 func (h *devicesHandler) energyPrice() float64 {
-	if h.cs == nil {
-		return 0
-	}
-	priceRaw, err := h.cs.GetEncryptedConfig(configKeyEnergyPrice)
-	if err != nil || priceRaw == "" {
-		return 0
-	}
-	price, err := strconv.ParseFloat(priceRaw, 64)
-	if err != nil {
-		return 0
-	}
-	return price
+	return energyPriceFromStore(h.cs)
 }
 
 func usablePrice(price float64) bool {

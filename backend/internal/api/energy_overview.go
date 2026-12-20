@@ -16,19 +16,11 @@ type energyOverviewDevice struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Room        string  `json:"room,omitempty"`
-	Type        string  `json:"type"`
 	Role        string  `json:"role"`
 	KWh         float64 `json:"kwh"`
 	Cost        float64 `json:"cost"`
 	PricePerKWh float64 `json:"price_per_kwh"`
 	Share       float64 `json:"share"`
-}
-
-type energyOverviewDay struct {
-	Day            int     `json:"day"`
-	ConsumptionKWh float64 `json:"consumption_kwh"`
-	ProductionKWh  float64 `json:"production_kwh"`
-	Cost           float64 `json:"cost"`
 }
 
 type energyOverviewHour struct {
@@ -53,7 +45,6 @@ type energyOverviewResponse struct {
 	PricePerKWh float64                `json:"price_per_kwh"`
 	Totals      energyOverviewTotals   `json:"totals"`
 	Devices     []energyOverviewDevice `json:"devices"`
-	Daily       []energyOverviewDay    `json:"daily"`
 	Hourly      []energyOverviewHour   `json:"hourly"`
 }
 
@@ -75,18 +66,12 @@ func energyOverviewHandler(store *registry.Store, reg *registry.Registry, log *s
 		hubPrice := energyPriceFromStore(store)
 		currency := ""
 		monthly := map[string]float64{}
-		var dailyTotals []registry.DeviceDailyTotal
 		if store != nil {
 			currency, _ = store.GetEncryptedConfig(configKeyEnergyCurrency)
 			if m, err := store.GetMonthlyTotals(year, month); err == nil {
 				monthly = m
 			} else if log != nil {
 				log.Warn("energy overview: monthly totals", "error", err)
-			}
-			if d, err := store.GetDailyTotals(year, month); err == nil {
-				dailyTotals = d
-			} else if log != nil {
-				log.Warn("energy overview: daily totals", "error", err)
 			}
 		}
 
@@ -121,7 +106,6 @@ func energyOverviewHandler(store *registry.Store, reg *registry.Registry, log *s
 				ID:          d.ID,
 				Name:        d.Name,
 				Room:        d.Room,
-				Type:        string(d.Type),
 				Role:        role,
 				KWh:         round2(kwh),
 				Cost:        cost,
@@ -164,48 +148,6 @@ func energyOverviewHandler(store *registry.Store, reg *registry.Registry, log *s
 			NetCost:         round2(consumptionCost - productionValue),
 		}
 
-		type dayAccum struct {
-			consumption float64
-			production  float64
-			cost        float64
-		}
-		dayMap := make(map[int]*dayAccum)
-		for _, total := range dailyTotals {
-			d := byID[total.DeviceID]
-			if d == nil || total.KWh <= 0 {
-				continue
-			}
-			a := dayMap[total.Day]
-			if a == nil {
-				a = &dayAccum{}
-				dayMap[total.Day] = a
-			}
-			if d.EnergyRole() == registry.EnergyRoleProduction {
-				a.production += total.KWh
-			} else {
-				a.consumption += total.KWh
-				price := deviceEnergyPrice(d, hubPrice)
-				if usablePrice(price) {
-					a.cost += total.KWh * price
-				}
-			}
-		}
-		dayKeys := make([]int, 0, len(dayMap))
-		for day := range dayMap {
-			dayKeys = append(dayKeys, day)
-		}
-		sort.Ints(dayKeys)
-		daily := make([]energyOverviewDay, 0, len(dayKeys))
-		for _, day := range dayKeys {
-			a := dayMap[day]
-			daily = append(daily, energyOverviewDay{
-				Day:            day,
-				ConsumptionKWh: round2(a.consumption),
-				ProductionKWh:  round2(a.production),
-				Cost:           round2(a.cost),
-			})
-		}
-
 		type hourAccum struct {
 			sum   float64
 			count int
@@ -246,7 +188,6 @@ func energyOverviewHandler(store *registry.Store, reg *registry.Registry, log *s
 			PricePerKWh: hubPrice,
 			Totals:      totals,
 			Devices:     rows,
-			Daily:       daily,
 			Hourly:      hourly,
 		})
 	}

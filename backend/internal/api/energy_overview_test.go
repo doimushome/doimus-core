@@ -117,16 +117,6 @@ func TestEnergyOverview_SeparatesProductionAndRanksCosts(t *testing.T) {
 		t.Errorf("third ranked device = %v; want solar-1 production 10", third)
 	}
 
-	daily := data["daily"].([]any)
-	if len(daily) != 1 {
-		t.Fatalf("daily len = %d; want 1", len(daily))
-	}
-	day := daily[0].(map[string]any)
-	if day["day"] != float64(now.Day()) ||
-		day["consumption_kwh"] != 30.0 || day["production_kwh"] != 40.0 || day["cost"] != 12.5 {
-		t.Errorf("daily[0] = %v", day)
-	}
-
 	hourly := data["hourly"].([]any)
 	if len(hourly) != 24 {
 		t.Fatalf("hourly len = %d; want 24", len(hourly))
@@ -162,8 +152,8 @@ func TestEnergyOverview_EmptyHasZeroTotals(t *testing.T) {
 		t.Fatalf("status: got %d want 200", resp.StatusCode)
 	}
 	data := decodeBody(t, resp)["data"].(map[string]any)
-	if len(data["devices"].([]any)) != 0 || len(data["daily"].([]any)) != 0 {
-		t.Errorf("expected empty devices/daily: %v", data)
+	if len(data["devices"].([]any)) != 0 {
+		t.Errorf("expected empty devices: %v", data)
 	}
 	if len(data["hourly"].([]any)) != 24 {
 		t.Errorf("expected 24 hourly buckets, got %d", len(data["hourly"].([]any)))
