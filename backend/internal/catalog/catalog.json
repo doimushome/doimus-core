@@ -18,7 +18,7 @@
     "id": "doimus-adaptive-thermostat",
     "repository": "https://github.com/doimushome/doimus-adaptive-thermostat",
     "display_name": "Adaptive Thermostat",
-    "description": "Inspired by Better Thermostat, Doimus v1 implements room-aware TRV correction: pairs thermostats with room sensors and window contacts, corrects setpoints, pauses heating on open windows and respects manual changes. Clean-room; no upstream code.",
+    "description": "Referred to Better Thermostat as a starting reference and extended for Doimus: room-aware TRV and air-conditioner correction with room sensors, open-window pauses and manual overrides. Clean-room; no upstream code.",
     "category": "Climate",
     "icon": "🌡️",
     "tags": [
@@ -102,6 +102,21 @@
     "license": "MIT"
   },
   {
+    "id": "doimus-battery-notes",
+    "repository": "https://github.com/doimushome/doimus-battery-notes",
+    "display_name": "Battery Notes",
+    "description": "Started from Battery Notes as a reference and extended for Doimus: tracks battery-powered devices, flags low and replace-soon batteries and detects replacement dates. Read-only and local.",
+    "category": "Utility",
+    "icon": "🔋",
+    "tags": [
+      "battery",
+      "maintenance",
+      "sensor",
+      "orchestrator"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-ble-presence",
     "repository": "https://github.com/doimushome/doimus-ble-presence",
     "display_name": "BLE Presence",
@@ -143,6 +158,22 @@
       "remote"
     ],
     "license": "Apache-2.0"
+  },
+  {
+    "id": "doimus-charge-planner",
+    "repository": "https://github.com/doimushome/doimus-charge-planner",
+    "display_name": "Charge Planner",
+    "description": "Referred to evcc as a starting reference and extended for Doimus: plans EV charging on solar surplus from the hub forecast, with EV SoC target handling and manual-override pause. Read-only and local intelligence.",
+    "category": "Energy",
+    "icon": "☀️",
+    "tags": [
+      "energy",
+      "ev",
+      "solar",
+      "charger",
+      "orchestrator"
+    ],
+    "license": "MIT"
   },
   {
     "id": "doimus-cloudedge",
@@ -385,6 +416,21 @@
     "license": "Apache-2.0"
   },
   {
+    "id": "doimus-power-estimate",
+    "repository": "https://github.com/doimushome/doimus-power-estimate",
+    "display_name": "Power Estimate",
+    "description": "Started from Powercalc as a reference and extended for Doimus: estimates power and cumulative energy for un-metered lights, fans and speakers with hidden virtual meters. Read-only and local.",
+    "category": "Energy",
+    "icon": "⚡",
+    "tags": [
+      "energy",
+      "power",
+      "estimate",
+      "orchestrator"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-presence-simulation",
     "repository": "https://github.com/doimushome/doimus-presence-simulation",
     "display_name": "Presence Simulation",
@@ -457,6 +503,22 @@
     "license": "MIT"
   },
   {
+    "id": "doimus-solarman",
+    "repository": "https://github.com/doimushome/doimus-solarman",
+    "display_name": "Solarman",
+    "description": "Local Solarman stick-logger solar telemetry for Deye and Solis hybrid inverters — production, battery, grid and house load, no cloud required.",
+    "category": "Energy",
+    "icon": "🔆",
+    "tags": [
+      "energy",
+      "solar",
+      "inverter",
+      "battery",
+      "meter"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-sonos",
     "repository": "https://github.com/doimushome/doimus-sonos",
     "display_name": "Sonos",
@@ -499,6 +561,22 @@
       "sensor"
     ],
     "license": "Apache-2.0"
+  },
+  {
+    "id": "doimus-thermal-comfort",
+    "repository": "https://github.com/doimushome/doimus-thermal-comfort",
+    "display_name": "Thermal Comfort",
+    "description": "Started from Thermal Comfort as a reference and extended for Doimus: computes room dew point, absolute humidity, heat index and a comfort label from your temperature and humidity sensors. Read-only and local.",
+    "category": "Climate",
+    "icon": "🌡️",
+    "tags": [
+      "climate",
+      "comfort",
+      "humidity",
+      "dew-point",
+      "orchestrator"
+    ],
+    "license": "MIT"
   },
   {
     "id": "doimus-tradfri",
