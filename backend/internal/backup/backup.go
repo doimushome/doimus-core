@@ -80,6 +80,9 @@ type Manifest struct {
 const (
 	// ArchivePluginsRoot is the prefix for plugin entries in the archive.
 	ArchivePluginsRoot = "plugins/"
+	// ArchivePluginDataRoot is the prefix for plugin state/data entries. Only
+	// migration archives include it (it can hold vendor session tokens).
+	ArchivePluginDataRoot = "plugin-data/"
 )
 
 // Write streams a (possibly encrypted) archive of the hub's data to w. snapshot
@@ -89,7 +92,7 @@ const (
 // non-empty, is walked and every plugin source directory is included in the
 // archive (under plugins/<package>/…) so that a restored hub can run without
 // network access to fetch git repos.  .git directories are excluded.
-func Write(w io.Writer, dbPath, configPath, version string, snapshot func(dst string) error, mode, passphrase string, installDir string) error {
+func Write(w io.Writer, dbPath, configPath, version string, snapshot func(dst string) error, mode, passphrase string, installDir string, pluginDataDir string) error {
 	if mode == "" {
 		mode = "safe"
 	}
@@ -107,7 +110,7 @@ func Write(w io.Writer, dbPath, configPath, version string, snapshot func(dst st
 
 	gz := gzip.NewWriter(archiveWriter)
 	tw := tar.NewWriter(gz)
-	if err := writeArchive(tw, dbPath, configPath, version, snapshot, mode, installDir); err != nil {
+	if err := writeArchive(tw, dbPath, configPath, version, snapshot, mode, installDir, pluginDataDir); err != nil {
 		return err
 	}
 	if err := tw.Close(); err != nil {
@@ -122,7 +125,7 @@ func Write(w io.Writer, dbPath, configPath, version string, snapshot func(dst st
 	return nil
 }
 
-func writeArchive(tw *tar.Writer, dbPath, configPath, version string, snapshot func(dst string) error, mode, installDir string) error {
+func writeArchive(tw *tar.Writer, dbPath, configPath, version string, snapshot func(dst string) error, mode, installDir, pluginDataDir string) error {
 	manifest, err := json.MarshalIndent(Manifest{
 		App:       "doimus",
 		Version:   version,
@@ -174,6 +177,14 @@ func writeArchive(tw *tar.Writer, dbPath, configPath, version string, snapshot f
 			return fmt.Errorf("archive plugins: %w", err)
 		}
 	}
+	// Plugin state (sessions, local keys, caches) is only included in a
+	// migration archive: a safe backup must not carry plaintext credentials
+	// that a restore onto the same hub would keep using anyway.
+	if mode == "migration" && pluginDataDir != "" {
+		if err := archivePluginDataDir(tw, pluginDataDir); err != nil {
+			return fmt.Errorf("archive plugin data: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -185,7 +196,7 @@ func writeArchive(tw *tar.Writer, dbPath, configPath, version string, snapshot f
 // extracted so that the restored hub can run without network access to fetch
 // git repos.  Plugins are extracted before db/config so the new process sees
 // them on startup.
-func Restore(r io.Reader, dbPath, configPath, passphrase string, installDir string) (string, error) {
+func Restore(r io.Reader, dbPath, configPath, passphrase string, installDir string, pluginDataDir string) (string, error) {
 	tmp, err := os.CreateTemp("", "doimus-restore-upload-*")
 	if err != nil {
 		return "", fmt.Errorf("create temporary archive: %w", err)
@@ -198,12 +209,12 @@ func Restore(r io.Reader, dbPath, configPath, passphrase string, installDir stri
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("close temporary archive: %w", err)
 	}
-	return RestoreFromPath(tmp.Name(), dbPath, configPath, passphrase, installDir)
+	return RestoreFromPath(tmp.Name(), dbPath, configPath, passphrase, installDir, pluginDataDir)
 }
 
 // RestoreFromPath restores an archive from a local file. Legacy v1 encrypted
 // archives still require whole-archive buffering for AES-GCM authentication.
-func RestoreFromPath(path, dbPath, configPath, passphrase string, installDir string) (string, error) {
+func RestoreFromPath(path, dbPath, configPath, passphrase string, installDir string, pluginDataDir string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("open archive: %w", err)
@@ -250,7 +261,7 @@ func RestoreFromPath(path, dbPath, configPath, passphrase string, installDir str
 				return "", fmt.Errorf("read archive: %w", err)
 			}
 			defer gz.Close()
-			return restoreFromTar(tar.NewReader(gz), dbPath, configPath, installDir)
+			return restoreFromTar(tar.NewReader(gz), dbPath, configPath, installDir, pluginDataDir)
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return "", fmt.Errorf("seek backup: %w", err)
@@ -279,17 +290,19 @@ func RestoreFromPath(path, dbPath, configPath, passphrase string, installDir str
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 
-	return restoreFromTar(tr, dbPath, configPath, installDir)
+	return restoreFromTar(tr, dbPath, configPath, installDir, pluginDataDir)
 }
 
 // restoreFromTar stages every archive entry before changing any live file. A
 // malformed or truncated archive therefore leaves the hub untouched, including
 // its plugin sources.
-func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (string, error) {
+func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir, pluginDataDir string) (string, error) {
 	var dbTemp *os.File
 	var configBytes []byte
 	var stagingRoot string
+	var stagingDataRoot string
 	stagedPlugins := make(map[string]pluginTarget)
+	stagedData := make(map[string]pluginTarget)
 	defer func() {
 		if dbTemp != nil {
 			_ = dbTemp.Close()
@@ -298,7 +311,17 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (stri
 		if stagingRoot != "" {
 			_ = os.RemoveAll(stagingRoot)
 		}
+		if stagingDataRoot != "" {
+			_ = os.RemoveAll(stagingDataRoot)
+		}
 	}()
+	if pluginDataDir != "" {
+		// Ensure the destination root exists before path containment checks
+		// resolve symlinks against it.
+		if err := os.MkdirAll(pluginDataDir, 0o711); err != nil {
+			return "", fmt.Errorf("create plugin data directory: %w", err)
+		}
+	}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -344,6 +367,32 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (stri
 				return "", fmt.Errorf("stage plugin file %s: %w", hdr.Name, err)
 			}
 			stagedPlugins[rel] = pluginTarget{rel: rel, dest: dest}
+			continue
+		}
+		if pluginDataDir != "" && len(hdr.Name) > len(ArchivePluginDataRoot) && strings.HasPrefix(hdr.Name, ArchivePluginDataRoot) {
+			dest, err := archiveRestorePath(pluginDataDir, ArchivePluginDataRoot, hdr.Name)
+			if err != nil {
+				return "", fmt.Errorf("invalid plugin data archive path %q: %w", hdr.Name, err)
+			}
+			rel := filepath.FromSlash(path.Clean(strings.TrimPrefix(hdr.Name, ArchivePluginDataRoot)))
+			if stagingDataRoot == "" {
+				stagingDataRoot, err = os.MkdirTemp("", "doimus-restore-plugin-data-*")
+				if err != nil {
+					return "", fmt.Errorf("create plugin data staging directory: %w", err)
+				}
+				stagingDataRoot, err = filepath.EvalSymlinks(stagingDataRoot)
+				if err != nil {
+					return "", fmt.Errorf("resolve plugin data staging directory: %w", err)
+				}
+			}
+			staged := filepath.Join(stagingDataRoot, rel)
+			if err := makePluginDirs(filepath.Dir(staged), stagingDataRoot); err != nil {
+				return "", fmt.Errorf("create plugin data staging dir for %s: %w", hdr.Name, err)
+			}
+			if err := writeStreamAtomic(staged, tr, 0o600); err != nil {
+				return "", fmt.Errorf("stage plugin data file %s: %w", hdr.Name, err)
+			}
+			stagedData[rel] = pluginTarget{rel: rel, dest: dest}
 			continue
 		}
 
@@ -393,6 +442,11 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (stri
 		targets = append(targets, target)
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].rel < targets[j].rel })
+	dataTargets := make([]pluginTarget, 0, len(stagedData))
+	for _, target := range stagedData {
+		dataTargets = append(dataTargets, target)
+	}
+	sort.Slice(dataTargets, func(i, j int) bool { return dataTargets[i].rel < dataTargets[j].rel })
 
 	safety := filepath.Join(filepath.Dir(dbPath), ".restore-safety-"+time.Now().UTC().Format("20060102T150405.000000000"))
 	if err := os.MkdirAll(safety, 0o700); err != nil {
@@ -409,15 +463,22 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (stri
 		return "", err
 	}
 
-	applied, err := applyStagedPlugins(installDir, stagingRoot, targets, resolvedSafety)
+	applied, err := applyStagedFiles(installDir, "plugins", stagingRoot, targets, resolvedSafety, "plugins", 0o644)
 	if err != nil {
-		rollbackPlugins(applied, resolvedSafety)
+		rollbackPlugins(applied, resolvedSafety, "plugins")
+		return "", err
+	}
+	appliedData, err := applyStagedFiles(pluginDataDir, "plugin-data", stagingDataRoot, dataTargets, resolvedSafety, "plugin-data", 0o600)
+	if err != nil {
+		rollbackPlugins(appliedData, resolvedSafety, "plugin-data")
+		rollbackPlugins(applied, resolvedSafety, "plugins")
 		return "", err
 	}
 
 	if merged != nil {
 		if err := writeFileAtomic(configPath, merged, 0o600); err != nil {
-			rollbackPlugins(applied, resolvedSafety)
+			rollbackPlugins(appliedData, resolvedSafety, "plugin-data")
+			rollbackPlugins(applied, resolvedSafety, "plugins")
 			return "", err
 		}
 	}
@@ -426,7 +487,8 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir string) (stri
 		if merged != nil {
 			_ = copyIfExists(filepath.Join(resolvedSafety, filepath.Base(configPath)), configPath)
 		}
-		rollbackPlugins(applied, resolvedSafety)
+		rollbackPlugins(appliedData, resolvedSafety, "plugin-data")
+		rollbackPlugins(applied, resolvedSafety, "plugins")
 		return "", err
 	}
 	// Drop the previous database's WAL/SHM, which no longer match the new file.
@@ -446,17 +508,20 @@ type appliedPlugin struct {
 	existed bool
 }
 
-// applyStagedPlugins copies staged plugin files into the live install dir.
-// Every file it replaces is first saved under the safety directory so the
-// caller can roll back if a later step fails.
-func applyStagedPlugins(installDir, stagingRoot string, targets []pluginTarget, safety string) ([]appliedPlugin, error) {
+// applyStagedFiles copies staged files into a live root directory. Every file
+// it replaces is first saved under the safety directory so the caller can roll
+// back if a later step fails.
+func applyStagedFiles(rootDir, label, stagingRoot string, targets []pluginTarget, safety, safetySub string, mode os.FileMode) ([]appliedPlugin, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
 	var applied []appliedPlugin
 	for _, target := range targets {
 		relPath, dest := target.rel, target.dest
 		existed := false
 		if _, err := os.Lstat(dest); err == nil {
 			existed = true
-			backupPath := filepath.Join(safety, "plugins", relPath)
+			backupPath := filepath.Join(safety, safetySub, relPath)
 			if err := makePluginDirs(filepath.Dir(backupPath), safety); err != nil {
 				return applied, err
 			}
@@ -472,14 +537,14 @@ func applyStagedPlugins(installDir, stagingRoot string, targets []pluginTarget, 
 		} else if !os.IsNotExist(err) {
 			return applied, err
 		}
-		if err := makePluginDirs(filepath.Dir(dest), installDir); err != nil {
+		if err := makePluginDirs(filepath.Dir(dest), rootDir); err != nil {
 			return applied, err
 		}
 		in, err := os.Open(filepath.Join(stagingRoot, relPath))
 		if err != nil {
 			return applied, err
 		}
-		err = writeStreamAtomic(dest, in, 0o644)
+		err = writeStreamAtomic(dest, in, mode)
 		_ = in.Close()
 		if err != nil {
 			return applied, err
@@ -489,33 +554,40 @@ func applyStagedPlugins(installDir, stagingRoot string, targets []pluginTarget, 
 	return applied, nil
 }
 
-func rollbackPlugins(applied []appliedPlugin, safety string) {
+func rollbackPlugins(applied []appliedPlugin, safety, safetySub string) {
 	for i := len(applied) - 1; i >= 0; i-- {
 		a := applied[i]
 		if !a.existed {
 			_ = os.Remove(a.dest)
 			continue
 		}
-		in, err := os.Open(filepath.Join(safety, "plugins", a.rel))
+		in, err := os.Open(filepath.Join(safety, safetySub, a.rel))
 		if err != nil {
 			continue
 		}
-		err = writeStreamAtomic(a.dest, in, 0o644)
+		err = writeStreamAtomic(a.dest, in, 0o600)
 		_ = in.Close()
+		if err != nil {
+			_ = err
+		}
 	}
 }
 
 func pluginRestorePath(installDir, archiveName string) (string, error) {
-	relative := strings.TrimPrefix(archiveName, ArchivePluginsRoot)
+	return archiveRestorePath(installDir, ArchivePluginsRoot, archiveName)
+}
+
+func archiveRestorePath(rootDir, prefix, archiveName string) (string, error) {
+	relative := strings.TrimPrefix(archiveName, prefix)
 	if relative == archiveName || !filepath.IsLocal(filepath.FromSlash(relative)) {
 		return "", fmt.Errorf("path is not local")
 	}
 	clean := path.Clean(relative)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", fmt.Errorf("path escapes plugin directory")
+		return "", fmt.Errorf("path escapes archive directory")
 	}
 
-	root, err := filepath.Abs(installDir)
+	root, err := filepath.Abs(rootDir)
 	if err != nil {
 		return "", err
 	}
@@ -526,7 +598,7 @@ func pluginRestorePath(installDir, archiveName string) (string, error) {
 	target := filepath.Join(root, filepath.FromSlash(clean))
 	rel, err := filepath.Rel(root, target)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("path escapes plugin directory")
+		return "", fmt.Errorf("path escapes archive directory")
 	}
 	return target, nil
 }
@@ -936,6 +1008,69 @@ func decryptArchive(data []byte, passphrase string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: decrypt archive: %v", ErrPassphrase, err)
 	}
 	return pt, nil
+}
+
+// archivePluginDataDir writes each plugin's state directory under
+// plugin-data/<package>/ in the archive. Only regular files are included (no
+// symlinks), with owner-only permissions since state can hold vendor tokens.
+func archivePluginDataDir(tw *tar.Writer, root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		walkRoot := filepath.Join(root, entry.Name())
+		err := filepath.Walk(walkRoot, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			tarName := filepath.ToSlash(filepath.Join(ArchivePluginDataRoot, rel))
+			if info.IsDir() {
+				return tw.WriteHeader(&tar.Header{
+					Name:     tarName + "/",
+					Typeflag: tar.TypeDir,
+					Mode:     0o700,
+					ModTime:  info.ModTime(),
+				})
+			}
+			if !info.Mode().IsRegular() {
+				return nil
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			hdr, err := tar.FileInfoHeader(info, "")
+			if err != nil {
+				return err
+			}
+			hdr.Name = tarName
+			hdr.Mode = 0o600
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			_, err = io.Copy(tw, f)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // archivePluginDirs walks installDir and adds every non-hidden file from each

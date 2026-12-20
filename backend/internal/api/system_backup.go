@@ -78,7 +78,8 @@ func (h *systemBackupHandler) download(c *fiber.Ctx) error {
 	// Holding it in memory (the endpoint is single-user and bounded by the
 	// upload limit) lets a failed backup answer 500 with a readable error.
 	var archive bytes.Buffer
-	if err := backup.Write(&archive, h.dbPath(), h.configPath(), Version, h.store.Backup, mode, passphrase, h.installDir); err != nil {
+	pluginDataDir := filepath.Join(h.dir(), "plugin-data")
+	if err := backup.Write(&archive, h.dbPath(), h.configPath(), Version, h.store.Backup, mode, passphrase, h.installDir, pluginDataDir); err != nil {
 		return serverError(c, h.log, fmt.Errorf("backup: %w", err))
 	}
 	return c.Send(archive.Bytes())
@@ -120,7 +121,8 @@ func (h *systemBackupHandler) restore(c *fiber.Ctx) error {
 		return serverError(c, h.log, fmt.Errorf("save upload: %w", err))
 	}
 
-	safety, err := backup.RestoreFromPath(tmpFilePath, h.dbPath(), h.configPath(), passphrase, h.installDir)
+	pluginDataDir := filepath.Join(h.dir(), "plugin-data")
+	safety, err := backup.RestoreFromPath(tmpFilePath, h.dbPath(), h.configPath(), passphrase, h.installDir, pluginDataDir)
 	if err != nil {
 		cleanupUpload()
 		// A decryption failure is the user's to fix (wrong or missing

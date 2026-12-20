@@ -82,7 +82,7 @@ func TestSystemRestore_AppliesArchive(t *testing.T) {
 	var archive bytes.Buffer
 	err := backup.Write(&archive, dir+"/doimus.db", dir+"/config.yaml", "1.0.0", func(dst string) error {
 		return os.WriteFile(dst, []byte("RESTORED"), 0o600)
-	}, "safe", "", "")
+	}, "safe", "", "", "")
 	if err != nil {
 		t.Fatalf("build archive: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestSystemRestore_WrongPassphraseIsClientError(t *testing.T) {
 	var archive bytes.Buffer
 	err := backup.Write(&archive, dir+"/doimus.db", dir+"/config.yaml", "1.0.0", func(dst string) error {
 		return os.WriteFile(dst, []byte("RESTORED"), 0o600)
-	}, "migration", "correct", "")
+	}, "migration", "correct", "", "")
 	if err != nil {
 		t.Fatalf("build archive: %v", err)
 	}

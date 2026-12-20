@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/scrypt"
@@ -85,7 +86,7 @@ func TestWriteRestoreRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
 	err := Write(&buf, filepath.Join(srcDir, "doimus.db"), srcCfg, "1.2.3", func(dst string) error {
 		return os.WriteFile(dst, []byte("NEWDB"), 0o600)
-	}, "safe", "", "")
+	}, "safe", "", "", "")
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestWriteRestoreRoundTrip(t *testing.T) {
 		t.Fatal("archive leaked the server secret")
 	}
 
-	safety, err := Restore(&buf, dbPath, cfgPath, "", "")
+	safety, err := Restore(&buf, dbPath, cfgPath, "", "", "")
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestRestoreRejectsArchiveWithoutDatabase(t *testing.T) {
 	_ = gz.Close()
 
 	dir := t.TempDir()
-	if _, err := Restore(&buf, filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", ""); err == nil {
+	if _, err := Restore(&buf, filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", "", ""); err == nil {
 		t.Fatal("expected an error for an archive without a database")
 	}
 }
@@ -183,7 +184,7 @@ func TestRestoreLargeEntriesUsesBoundedMemory(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	dbPath := filepath.Join(dir, "doimus.db")
-	if _, err := RestoreFromPath(archive.Name(), dbPath, filepath.Join(dir, "config.yaml"), "", installDir); err != nil {
+	if _, err := RestoreFromPath(archive.Name(), dbPath, filepath.Join(dir, "config.yaml"), "", installDir, ""); err != nil {
 		t.Fatalf("restore large entries: %v", err)
 	}
 	runtime.ReadMemStats(&after)
@@ -210,7 +211,7 @@ func TestRestoreRejectsOversizedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if _, err := restoreFromTar(tar.NewReader(&buf), filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), ""); err == nil {
+	if _, err := restoreFromTar(tar.NewReader(&buf), filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", ""); err == nil {
 		t.Fatal("expected oversized entry to be rejected")
 	}
 }
@@ -229,7 +230,7 @@ func TestRestoreTruncatedDatabaseKeepsOriginal(t *testing.T) {
 	if _, err := tw.Write([]byte("incomplete")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, filepath.Join(dir, "config.yaml"), ""); err == nil {
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, filepath.Join(dir, "config.yaml"), "", ""); err == nil {
 		t.Fatal("expected truncated database to be rejected")
 	}
 	got, err := os.ReadFile(dbPath)
@@ -269,7 +270,7 @@ func TestRestoreStagesPluginsBeforeTouchingLiveFiles(t *testing.T) {
 	}
 	_ = tw.Close()
 
-	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir); err == nil {
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir, ""); err == nil {
 		t.Fatal("expected the malformed archive to be rejected")
 	}
 	if _, err := os.Stat(filepath.Join(installDir, "live", "new.js")); err == nil {
@@ -318,7 +319,7 @@ func TestRestoreRollsBackAppliedPluginsOnFailure(t *testing.T) {
 	_ = writeBytes(tw, ArchiveConfig, []byte("server:\n  port: 2\n"))
 	_ = tw.Close()
 
-	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir); err == nil {
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir, ""); err == nil {
 		t.Fatal("expected the colliding plugin file to fail the restore")
 	}
 	if got, _ := os.ReadFile(filepath.Join(installDir, "aaa", "added.js")); string(got) != "ORIGINAL" {
@@ -365,7 +366,7 @@ func TestRestoreKeepsPluginFilesWithHubFilenames(t *testing.T) {
 	_ = writeBytes(tw, ArchiveConfig, []byte("server:\n  port: 2\n"))
 	_ = tw.Close()
 
-	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir); err != nil {
+	if _, err := restoreFromTar(tar.NewReader(&buf), dbPath, cfgPath, installDir, ""); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 	for name, want := range map[string]string{
@@ -408,7 +409,7 @@ func TestRestoreIgnoresPathTraversalEntries(t *testing.T) {
 	_ = tw.Close()
 	_ = gz.Close()
 
-	if _, err := Restore(&buf, dbPath, cfgPath, "", ""); err != nil {
+	if _, err := Restore(&buf, dbPath, cfgPath, "", "", ""); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil.txt")); err == nil {
@@ -433,7 +434,7 @@ func TestRestoreRejectsPluginPathTraversal(t *testing.T) {
 	_ = tw.Close()
 	_ = gz.Close()
 
-	if _, err := Restore(&buf, dbPath, cfgPath, "", installDir); err == nil {
+	if _, err := Restore(&buf, dbPath, cfgPath, "", installDir, ""); err == nil {
 		t.Fatal("expected plugin path traversal to be rejected")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "outside.txt")); err == nil {
@@ -463,7 +464,7 @@ func TestRestoreReplacesSymlinkedPluginDir(t *testing.T) {
 	_ = tw.Close()
 	_ = gz.Close()
 
-	if _, err := Restore(&buf, filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", installDir); err != nil {
+	if _, err := Restore(&buf, filepath.Join(dir, "doimus.db"), filepath.Join(dir, "config.yaml"), "", installDir, ""); err != nil {
 		t.Fatalf("restore should replace symlinked plugin dir safely: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(outsideDir, "payload.js")); err == nil {
@@ -497,7 +498,7 @@ func TestMigrationRoundTripAdoptsSecret(t *testing.T) {
 	var buf bytes.Buffer
 	err := Write(&buf, filepath.Join(srcDir, "doimus.db"), srcCfg, "1.2.3", func(dst string) error {
 		return os.WriteFile(dst, []byte("NEWDB"), 0o600)
-	}, "migration", "passphrase123", "")
+	}, "migration", "passphrase123", "", "")
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -508,7 +509,7 @@ func TestMigrationRoundTripAdoptsSecret(t *testing.T) {
 		t.Fatal("passphrase encryption failed to hide secret")
 	}
 
-	safety, err := Restore(&buf, dbPath, cfgPath, "passphrase123", "")
+	safety, err := Restore(&buf, dbPath, cfgPath, "passphrase123", "", "")
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -545,7 +546,7 @@ func TestRestoreLegacyEncryptedArchive(t *testing.T) {
 	var plain bytes.Buffer
 	if err := Write(&plain, filepath.Join(dir, "source.db"), srcCfg, "1.0.0", func(dst string) error {
 		return os.WriteFile(dst, []byte("DB"), 0o600)
-	}, "safe", "", ""); err != nil {
+	}, "safe", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := encryptLegacyArchive(plain.Bytes(), "passphrase")
@@ -554,7 +555,7 @@ func TestRestoreLegacyEncryptedArchive(t *testing.T) {
 	}
 
 	dbPath := filepath.Join(dir, "restored.db")
-	if _, err := Restore(bytes.NewReader(legacy), dbPath, filepath.Join(dir, "restored-config.yaml"), "passphrase", ""); err != nil {
+	if _, err := Restore(bytes.NewReader(legacy), dbPath, filepath.Join(dir, "restored-config.yaml"), "passphrase", "", ""); err != nil {
 		t.Fatalf("restore legacy encrypted archive: %v", err)
 	}
 	if got, err := os.ReadFile(dbPath); err != nil || string(got) != "DB" {
@@ -605,14 +606,14 @@ func TestEncryptedArchiveRejectsTampering(t *testing.T) {
 	var buf bytes.Buffer
 	if err := Write(&buf, filepath.Join(dir, "source.db"), cfgPath, "1.0.0", func(dst string) error {
 		return os.WriteFile(dst, []byte("DB"), 0o600)
-	}, "safe", "passphrase", ""); err != nil {
+	}, "safe", "passphrase", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	tampered := append([]byte(nil), buf.Bytes()...)
 	tampered[len(tampered)-1] ^= 0xff
 
 	dbPath := filepath.Join(dir, "restored.db")
-	if _, err := Restore(bytes.NewReader(tampered), dbPath, filepath.Join(dir, "restored-config.yaml"), "passphrase", ""); err == nil {
+	if _, err := Restore(bytes.NewReader(tampered), dbPath, filepath.Join(dir, "restored-config.yaml"), "passphrase", "", ""); err == nil {
 		t.Fatal("expected tampered encrypted archive to be rejected")
 	}
 	if _, err := os.Stat(dbPath); err == nil {
@@ -630,16 +631,108 @@ func TestRestoreEncryptedRequiresPassphrase(t *testing.T) {
 	var buf bytes.Buffer
 	err := Write(&buf, filepath.Join(srcDir, "doimus.db"), srcCfg, "1.0.0", func(dst string) error {
 		return os.WriteFile(dst, []byte("DB"), 0o600)
-	}, "migration", "pw", "")
+	}, "migration", "pw", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	archive := append([]byte(nil), buf.Bytes()...)
 	dbPath := filepath.Join(dir, "doimus.db")
-	if _, err := Restore(bytes.NewReader(archive), dbPath, filepath.Join(dir, "config.yaml"), "", ""); !errors.Is(err, ErrPassphrase) {
+	if _, err := Restore(bytes.NewReader(archive), dbPath, filepath.Join(dir, "config.yaml"), "", "", ""); !errors.Is(err, ErrPassphrase) {
 		t.Fatalf("missing passphrase: err = %v; want ErrPassphrase", err)
 	}
-	if _, err := Restore(bytes.NewReader(archive), dbPath, filepath.Join(dir, "config.yaml"), "wrong", ""); !errors.Is(err, ErrPassphrase) {
+	if _, err := Restore(bytes.NewReader(archive), dbPath, filepath.Join(dir, "config.yaml"), "wrong", "", ""); !errors.Is(err, ErrPassphrase) {
 		t.Fatalf("wrong passphrase: err = %v; want ErrPassphrase", err)
+	}
+}
+
+// readArchiveEntries reads a gzip tar archive into name→content for assertions.
+func readArchiveEntries(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	defer gz.Close()
+	out := map[string]string{}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar: %v", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		content, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("read entry %s: %v", hdr.Name, err)
+		}
+		out[hdr.Name] = string(content)
+	}
+	return out
+}
+
+// Migration archives carry plugin state; safe archives must not.
+func TestPluginDataOnlyInMigrationArchive(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	installDir := filepath.Join(dir, "plugins")
+	pluginDataDir := filepath.Join(dir, "plugin-data")
+	if err := os.WriteFile(dbPath, []byte("DB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8765\n  secret: s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionDir := filepath.Join(pluginDataDir, "doimus-x")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "session.json"), []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(dst string) error { return os.WriteFile(dst, []byte("DB"), 0o600) }
+
+	var safe bytes.Buffer
+	if err := Write(&safe, dbPath, cfgPath, "1", snapshot, "safe", "", installDir, pluginDataDir); err != nil {
+		t.Fatalf("safe Write: %v", err)
+	}
+	for name := range readArchiveEntries(t, safe.Bytes()) {
+		if strings.HasPrefix(name, ArchivePluginDataRoot) {
+			t.Fatalf("safe archive contains plugin data entry %q", name)
+		}
+	}
+
+	var migration bytes.Buffer
+	if err := Write(&migration, dbPath, cfgPath, "1", snapshot, "migration", "", installDir, pluginDataDir); err != nil {
+		t.Fatalf("migration Write: %v", err)
+	}
+	entries := readArchiveEntries(t, migration.Bytes())
+	const wantName = ArchivePluginDataRoot + "doimus-x/session.json"
+	if got := entries[wantName]; got != `{"token":"secret"}` {
+		t.Fatalf("migration archive entry %q = %q; want session content", wantName, got)
+	}
+
+	// Restore into a fresh hub and confirm plugin data lands.
+	targetDir := t.TempDir()
+	targetData := filepath.Join(targetDir, "plugin-data")
+	if _, err := Restore(bytes.NewReader(migration.Bytes()),
+		filepath.Join(targetDir, "doimus.db"), filepath.Join(targetDir, "config.yaml"),
+		"", filepath.Join(targetDir, "plugins"), targetData); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(targetData, "doimus-x", "session.json"))
+	if err != nil {
+		t.Fatalf("restored plugin data missing: %v", err)
+	}
+	if string(got) != `{"token":"secret"}` {
+		t.Fatalf("restored plugin data = %q", got)
 	}
 }

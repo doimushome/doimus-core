@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   remain allowed. Known capability values are type-checked on REST device sets and automation
   saves; automation `set_device` actions are rejected when a target device does not declare the
   key.
+- Migration backups now include each plugin's `plugin-data/` state directory (sessions, local
+  keys, caches) so a restored hub keeps its plugin links; safe backups deliberately omit it
+  because it can contain plaintext vendor tokens. Restore validates and stages those files with
+  the same path containment and rollback safety copy as plugin sources.
 - `GET /api/v1/devices/:id/samples.csv` exports the last 24 h consumption samples (power, current,
   voltage, energy, temperature, humidity) as CSV.
 - Hourly device sample rollups (`device_sample_rollups`): min/avg/max/count for power, current,

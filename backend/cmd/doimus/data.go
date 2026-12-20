@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -71,7 +72,8 @@ func runBackupCommand(args []string) error {
 	}
 	defer store.Close()
 
-	if err := backup.Write(out, cfg.Storage.Path, config.ConfigFilePath(), api.Version, store.Backup, mode, passphrase, cfg.Plugins.InstallDir); err != nil {
+	pluginDataDir := filepath.Join(config.DataDirectory(), "plugin-data")
+	if err := backup.Write(out, cfg.Storage.Path, config.ConfigFilePath(), api.Version, store.Backup, mode, passphrase, cfg.Plugins.InstallDir, pluginDataDir); err != nil {
 		return err
 	}
 	if writePath != "" {
@@ -126,7 +128,8 @@ func runRestoreCommand(args []string) error {
 	}
 	defer f.Close()
 
-	safety, err := backup.Restore(f, cfg.Storage.Path, config.ConfigFilePath(), passphrase, cfg.Plugins.InstallDir)
+	pluginDataDir := filepath.Join(config.DataDirectory(), "plugin-data")
+	safety, err := backup.Restore(f, cfg.Storage.Path, config.ConfigFilePath(), passphrase, cfg.Plugins.InstallDir, pluginDataDir)
 	if err != nil {
 		return err
 	}
