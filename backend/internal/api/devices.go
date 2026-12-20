@@ -405,16 +405,14 @@ func (h *devicesHandler) getDeviceSamplesCSV(c *fiber.Ctx) error {
 	}
 	w.Flush()
 
-	var safeID strings.Builder
-	for _, r := range id {
+	safeID := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			safeID.WriteRune(r)
-		} else {
-			safeID.WriteByte('_')
+			return r
 		}
-	}
+		return '_'
+	}, id)
 	c.Set(fiber.HeaderContentType, "text/csv; charset=utf-8")
-	c.Set(fiber.HeaderContentDisposition, `attachment; filename="`+safeID.String()+`-samples.csv"`)
+	c.Set(fiber.HeaderContentDisposition, `attachment; filename="`+safeID+`-samples.csv"`)
 	return c.SendString(b.String())
 }
 

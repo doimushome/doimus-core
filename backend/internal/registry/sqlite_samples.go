@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -75,12 +76,7 @@ var RollupMetrics = []string{"power", "current", "voltage", "energy", "temperatu
 
 // ValidRollupMetric reports whether metric is a known sample metric.
 func ValidRollupMetric(metric string) bool {
-	for _, m := range RollupMetrics {
-		if m == metric {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(RollupMetrics, metric)
 }
 
 // SampleRollup is one hourly aggregate for a device metric.

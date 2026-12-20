@@ -354,16 +354,6 @@ func (s *Sandbox) WaitStarted(timeout time.Duration) error {
 	}
 }
 
-// SetValue sends a command to the plugin's Node.js process.
-func (s *Sandbox) SetValue(deviceID, key string, value any) error {
-	return s.send(outgoingMessage{
-		Type:     "command",
-		DeviceID: deviceID,
-		Key:      key,
-		Value:    value,
-	})
-}
-
 // SendCommand forwards a device command and returns a channel that yields its
 // result: nil when the plugin acknowledged it, or an error when the plugin
 // rejected it or did not answer within timeout. The send itself happens

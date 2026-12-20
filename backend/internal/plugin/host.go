@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -220,8 +219,7 @@ func (h *Host) Start() error {
 // refused a credential/namespace change (EPERM/EACCES), as opposed to a real
 // spawn failure.
 func isPermissionError(err error) bool {
-	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) ||
-		(err != nil && strings.Contains(err.Error(), "operation not permitted"))
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
 }
 
 // startNode creates and starts the Node.js process, optionally with a different
@@ -248,7 +246,7 @@ func (h *Host) startNode(cred *syscall.Credential, namespaces bool) error {
 	// Never inherit the hub's environment: it carries DOIMUS_* switches and
 	// paths the plugin has no business seeing. The plugin gets its own writable
 	// state directory as both HOME and DOIMUS_DATA, and starts there.
-	cmd.Env = sandboxEnv(h.dataDir, h.nodePath)
+	cmd.Env = sandboxEnv(h.dataDir)
 	if h.dataDir != "" {
 		cmd.Dir = h.dataDir
 	}

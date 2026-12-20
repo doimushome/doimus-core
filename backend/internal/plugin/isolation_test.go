@@ -72,7 +72,7 @@ func TestPreparePluginDataDir_MigratesLegacyFiles(t *testing.T) {
 func TestSandboxEnv_DoesNotInheritHubEnv(t *testing.T) {
 	t.Setenv("DOIMUS_SECRET_TEST_VALUE", "top-secret")
 	t.Setenv("DOIMUS_LOG_LEVEL", "debug")
-	env := sandboxEnv("/data/plugin-data/doimus-x", "/usr/bin/node")
+	env := sandboxEnv("/data/plugin-data/doimus-x")
 	joined := strings.Join(env, "\n")
 	if strings.Contains(joined, "DOIMUS_SECRET_TEST_VALUE") || strings.Contains(joined, "DOIMUS_LOG_LEVEL") {
 		t.Fatalf("sandbox env leaked hub variables:\n%s", joined)
@@ -83,7 +83,7 @@ func TestSandboxEnv_DoesNotInheritHubEnv(t *testing.T) {
 	if !strings.Contains(joined, "HOME=/data/plugin-data/doimus-x") {
 		t.Fatalf("sandbox env missing plugin HOME:\n%s", joined)
 	}
-	if !strings.Contains(joined, "PATH=/usr/bin:") {
-		t.Fatalf("sandbox env should put the node dir first on PATH:\n%s", joined)
+	if !strings.Contains(joined, "PATH=") {
+		t.Fatalf("sandbox env missing PATH:\n%s", joined)
 	}
 }

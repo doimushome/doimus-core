@@ -127,6 +127,11 @@ func (s *Service) ensureToken() (string, error) {
 	if token != "" {
 		return token, nil
 	}
+	return s.rotateToken()
+}
+
+// rotateToken mints, persists and activates a fresh MCP token.
+func (s *Service) rotateToken() (string, error) {
 	token, err := newMCPToken()
 	if err != nil {
 		return "", err
@@ -151,19 +156,7 @@ func (s *Service) Token() string {
 
 // RotateToken replaces the MCP token, invalidating the previous one.
 func (s *Service) RotateToken() (string, error) {
-	token, err := newMCPToken()
-	if err != nil {
-		return "", err
-	}
-	if s.store != nil {
-		if err := s.store.SetEncryptedConfig(configKeyToken, token); err != nil {
-			return "", err
-		}
-	}
-	s.mu.Lock()
-	s.token = token
-	s.mu.Unlock()
-	return token, nil
+	return s.rotateToken()
 }
 
 // TokenMatches reports whether presented equals the dedicated MCP token,

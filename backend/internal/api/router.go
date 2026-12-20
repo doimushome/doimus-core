@@ -583,12 +583,11 @@ func bearerToken(c *fiber.Ctx) string {
 
 func jwtMiddleware(secret string, auth *authState) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		header := c.Get(fiber.HeaderAuthorization)
-		if len(header) < 8 || header[:7] != "Bearer " {
+		tokenStr := bearerToken(c)
+		if tokenStr == "" {
 			msg := "missing or invalid Authorization header"
 			return c.Status(fiber.StatusUnauthorized).JSON(apiResponse{Error: &msg})
 		}
-		tokenStr := header[7:]
 		claims, reason := validateJWTWithReason(tokenStr, secret, auth)
 		if reason != "" {
 			msg := "invalid token"

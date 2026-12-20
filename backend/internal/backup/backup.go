@@ -463,12 +463,12 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir, pluginDataDi
 		return "", err
 	}
 
-	applied, err := applyStagedFiles(installDir, "plugins", stagingRoot, targets, resolvedSafety, "plugins", 0o644)
+	applied, err := applyStagedFiles(installDir, stagingRoot, targets, resolvedSafety, "plugins", 0o644)
 	if err != nil {
 		rollbackPlugins(applied, resolvedSafety, "plugins")
 		return "", err
 	}
-	appliedData, err := applyStagedFiles(pluginDataDir, "plugin-data", stagingDataRoot, dataTargets, resolvedSafety, "plugin-data", 0o600)
+	appliedData, err := applyStagedFiles(pluginDataDir, stagingDataRoot, dataTargets, resolvedSafety, "plugin-data", 0o600)
 	if err != nil {
 		rollbackPlugins(appliedData, resolvedSafety, "plugin-data")
 		rollbackPlugins(applied, resolvedSafety, "plugins")
@@ -511,7 +511,7 @@ type appliedPlugin struct {
 // applyStagedFiles copies staged files into a live root directory. Every file
 // it replaces is first saved under the safety directory so the caller can roll
 // back if a later step fails.
-func applyStagedFiles(rootDir, label, stagingRoot string, targets []pluginTarget, safety, safetySub string, mode os.FileMode) ([]appliedPlugin, error) {
+func applyStagedFiles(rootDir, stagingRoot string, targets []pluginTarget, safety, safetySub string, mode os.FileMode) ([]appliedPlugin, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
@@ -565,11 +565,8 @@ func rollbackPlugins(applied []appliedPlugin, safety, safetySub string) {
 		if err != nil {
 			continue
 		}
-		err = writeStreamAtomic(a.dest, in, 0o600)
+		_ = writeStreamAtomic(a.dest, in, 0o600)
 		_ = in.Close()
-		if err != nil {
-			_ = err
-		}
 	}
 }
 

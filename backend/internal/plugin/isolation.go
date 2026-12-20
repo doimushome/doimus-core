@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -16,35 +16,22 @@ import (
 // hub's config.yaml, database or pairing PIN even when both share a filesystem.
 const pluginDataSubdir = "plugin-data"
 
-// pluginSandboxIdentity is the credentials plugin child processes run under,
-// resolved once by ConfigurePluginIsolation. A zero credential means no uid
-// separation is available on this host.
-type pluginSandboxIdentity struct {
-	credential *syscall.Credential
-}
-
-var (
-	sandboxIdentityMu sync.RWMutex
-	sandboxIdentity   pluginSandboxIdentity
-)
+// pluginCredential is the credential plugin child processes run under,
+// resolved once by ConfigurePluginIsolation (nil = no uid separation).
+var pluginCredential atomic.Pointer[syscall.Credential]
 
 func currentPluginCredential() *syscall.Credential {
-	sandboxIdentityMu.RLock()
-	defer sandboxIdentityMu.RUnlock()
-	return sandboxIdentity.credential
+	return pluginCredential.Load()
 }
 
 func setPluginCredential(cred *syscall.Credential) {
-	sandboxIdentityMu.Lock()
-	sandboxIdentity.credential = cred
-	sandboxIdentityMu.Unlock()
+	pluginCredential.Store(cred)
 }
 
 // ConfigurePluginIsolation resolves the dedicated unprivileged user plugin
-// processes should run as and prepares the plugin data root. It returns a
-// human-readable warning when filesystem isolation is unavailable on this host;
-// callers log it and the warning is surfaced on each plugin.
-func ConfigurePluginIsolation(dataDir string, log *slog.Logger) string {
+// processes should run as and prepares the plugin data root. The outcome is
+// logged here and surfaced on each plugin as a warning when reduced.
+func ConfigurePluginIsolation(dataDir string, log *slog.Logger) {
 	cred, warning := resolvePluginIdentity()
 	setPluginCredential(cred)
 	if log != nil {
@@ -63,7 +50,6 @@ func ConfigurePluginIsolation(dataDir string, log *slog.Logger) string {
 			log.Warn("failed to prepare plugin data root", "error", err)
 		}
 	}
-	return warning
 }
 
 func ensurePluginDataRoot(dataDir string) error {
@@ -208,16 +194,10 @@ func copyDirTree(src, dst string) error {
 // sandboxEnv builds the minimal environment a plugin process receives. The
 // plugin must not inherit the hub's environment (which carries data-dir paths,
 // secrets and runtime tuning), so only PATH, a home and a data dir are passed.
-func sandboxEnv(dataDir, nodePath string) []string {
+func sandboxEnv(dataDir string) []string {
 	path := os.Getenv("PATH")
 	if path == "" {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-	}
-	if nodePath != "" {
-		dir := filepath.Dir(nodePath)
-		if dir != "." && dir != "" && dir != "/" && !strings.HasPrefix(path, dir+string(os.PathListSeparator)) {
-			path = dir + string(os.PathListSeparator) + path
-		}
 	}
 	env := []string{
 		"PATH=" + path,
