@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -21,11 +21,11 @@ type OAuthRefresher struct {
 	// providerFor resolves a plugin's OAuth provider config (package.json
 	// doimus.oauth merged with the stored secret) so the refresh grant can use
 	// the right token URL and client credentials.
-	providerFor func(pluginID, provider string) (*OAuthProvider, error)
+	providerFor func(pluginID string) (*OAuthProvider, error)
 
 	// notify is called after a successful refresh so the caller can push
 	// the new tokens to the plugin sandbox.
-	notify func(pluginID, provider string, tokens *OAuthTokens)
+	notify func(pluginID string, tokens *OAuthTokens)
 
 	stopCh chan struct{}
 	doneCh chan struct{}
@@ -34,7 +34,7 @@ type OAuthRefresher struct {
 // NewOAuthRefresher creates a background token refresher.
 // checkInterval How often to scan for tokens nearing expiry.
 // window Refresh tokens that expire within this duration.
-func NewOAuthRefresher(store *Store, log *slog.Logger, checkInterval, window time.Duration, providerFor func(pluginID, provider string) (*OAuthProvider, error), notify func(pluginID, provider string, tokens *OAuthTokens)) *OAuthRefresher {
+func NewOAuthRefresher(store *Store, log *slog.Logger, checkInterval, window time.Duration, providerFor func(pluginID string) (*OAuthProvider, error), notify func(pluginID string, tokens *OAuthTokens)) *OAuthRefresher {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -77,7 +77,7 @@ func (r *OAuthRefresher) loop(checkInterval, window time.Duration) {
 // refreshDueTokens scans all stored tokens and refreshes those nearing expiry.
 func (r *OAuthRefresher) refreshDueTokens(window time.Duration) {
 	rows, err := r.store.db.Query(`
-		SELECT plugin_id, provider, encrypted_refresh_token, token_type, expires_at
+		SELECT plugin_id, encrypted_refresh_token, token_type, expires_at
 		FROM plugin_oauth
 		WHERE encrypted_refresh_token != '' AND encrypted_refresh_token IS NOT NULL
 	`)
@@ -88,9 +88,9 @@ func (r *OAuthRefresher) refreshDueTokens(window time.Duration) {
 	defer rows.Close()
 
 	for rows.Next() {
-		var pluginID, provider, encryptedRefresh, tokenType string
+		var pluginID, encryptedRefresh, tokenType string
 		var expiresAt sql.NullTime
-		if err := rows.Scan(&pluginID, &provider, &encryptedRefresh, &tokenType, &expiresAt); err != nil {
+		if err := rows.Scan(&pluginID, &encryptedRefresh, &tokenType, &expiresAt); err != nil {
 			continue
 		}
 
@@ -107,31 +107,29 @@ func (r *OAuthRefresher) refreshDueTokens(window time.Duration) {
 		if err != nil {
 			r.log.Warn("oauth refresh: decrypt failed",
 				"plugin_id", pluginID,
-				"provider", provider,
 				"error", err,
 			)
 			continue
 		}
 
-		if err := r.refreshToken(pluginID, provider, refreshToken); err != nil {
+		if err := r.refreshToken(pluginID, refreshToken); err != nil {
 			r.log.Warn("oauth refresh: refresh failed",
 				"plugin_id", pluginID,
-				"provider", provider,
 				"error", err,
 			)
 		}
 	}
 }
 
-// refreshToken performs the OAuth2 refresh grant for a single plugin provider.
-func (r *OAuthRefresher) refreshToken(pluginID, providerKey, refreshToken string) error {
+// refreshToken performs the OAuth2 refresh grant for a single plugin.
+func (r *OAuthRefresher) refreshToken(pluginID, refreshToken string) error {
 	if r.providerFor == nil {
 		return fmt.Errorf("no oauth provider resolver configured")
 	}
 
 	// Resolve the provider config from the plugin's package.json, merged with the
 	// stored client secret (SEC-29), so the grant targets the right token URL.
-	provider, err := r.providerFor(pluginID, providerKey)
+	provider, err := r.providerFor(pluginID)
 	if err != nil {
 		return fmt.Errorf("lookup oauth provider: %w", err)
 	}
@@ -181,18 +179,17 @@ func (r *OAuthRefresher) refreshToken(pluginID, providerKey, refreshToken string
 		newRefresh = refreshToken
 	}
 
-	if err := r.store.SaveOAuthTokens(pluginID, providerKey, tokenResp.AccessToken, newRefresh, "Bearer", expiresAt); err != nil {
+	if err := r.store.SaveOAuthTokens(pluginID, tokenResp.AccessToken, newRefresh, "Bearer", expiresAt); err != nil {
 		return fmt.Errorf("save refreshed tokens: %w", err)
 	}
 
 	r.log.Info("oauth tokens auto-refreshed",
 		"plugin_id", pluginID,
-		"provider", providerKey,
 	)
 
 	if r.notify != nil {
-		tokens, _ := r.store.GetOAuthTokens(pluginID, providerKey)
-		r.notify(pluginID, providerKey, tokens)
+		tokens, _ := r.store.GetOAuthTokens(pluginID)
+		r.notify(pluginID, tokens)
 	}
 	return nil
 }
@@ -202,8 +199,8 @@ func (r *OAuthRefresher) refreshToken(pluginID, providerKey, refreshToken string
 // endpoint, persists the resulting tokens (owning the DB write), and notifies
 // listeners. It is the exported entry point used by the API layer's manual
 // refresh endpoint, so the refresh grant lives in one place.
-func (r *OAuthRefresher) Refresh(pluginID, provider string) (*OAuthTokens, error) {
-	tokens, err := r.store.GetOAuthTokens(pluginID, provider)
+func (r *OAuthRefresher) Refresh(pluginID string) (*OAuthTokens, error) {
+	tokens, err := r.store.GetOAuthTokens(pluginID)
 	if err != nil {
 		return nil, fmt.Errorf("no stored tokens to refresh: %w", err)
 	}
@@ -211,11 +208,11 @@ func (r *OAuthRefresher) Refresh(pluginID, provider string) (*OAuthTokens, error
 		return nil, fmt.Errorf("no refresh token available")
 	}
 
-	if err := r.refreshToken(pluginID, provider, tokens.RefreshToken); err != nil {
+	if err := r.refreshToken(pluginID, tokens.RefreshToken); err != nil {
 		return nil, err
 	}
 
-	updated, err := r.store.GetOAuthTokens(pluginID, provider)
+	updated, err := r.store.GetOAuthTokens(pluginID)
 	if err != nil {
 		return nil, fmt.Errorf("read refreshed tokens: %w", err)
 	}

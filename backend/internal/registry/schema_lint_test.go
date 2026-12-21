@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const contractCorpusSHA256 = "aaa6f2c1309be9f59539171f5e6c6e2c63de2f671bf1eadfc24c61776c19375e"
+const contractCorpusSHA256 = "42bccbbfe63840e493638d8f9adca5ea666a5d2699fb1fe69020921622b0d7ad"
 
 func TestLintConfigSchemaRejectsUnsupportedShapes(t *testing.T) {
 	tests := []struct {

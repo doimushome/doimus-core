@@ -123,9 +123,8 @@ const api = {
   setDeviceValue(deviceId, key, value),           // command a FOREIGN device (devices:write); the hub mirrors the value, rate-limits, and forwards the actuation to the owning plugin
 
   // --- Config & tokens -------------------------------------------------
-  getConfig(),          // → current config object (includes injected hub_id / hub_latitude / hub_longitude / hub_timezone)
-  getOAuthToken(providerKey?), // → { access_token, refresh_token, token_type, expires_at } | null for that provider
-  requestBackup({ mode, passphrase }), // requires explicit "backup" permission; resolves { path, filename, size, created_at, mode }
+  getConfig(),          // → current config object (includes an injected hub_id)
+  getOAuthToken(),      // → { access_token, refresh_token, token_type, expires_at } | null
 
   // --- Media (require the "camera" permission) -------------------------
   sendMjpegFrame(deviceId, cameraId, jpegBuffer),   // ≤ 512 KB, Buffer/ArrayBuffer only
@@ -143,20 +142,9 @@ const api = {
 
 **Notes**
 
-- `getConfig()` returns the config **plus injected runtime values** — `hub_id`,
-  `hub_latitude`/`hub_longitude` (when configured) and `hub_timezone`. They are not
-  persisted and never appear in `config.schema.json`.
-- `requestBackup` asks the hub to build a hub archive into the plugin's own
-  `DOIMUS_DATA` directory (the file never travels over the JSON pipe, because
-  archives are large). `mode` is `safe` (hub server secrets redacted) or `migration`
-  (secrets included; requires a non-empty passphrase). The passphrase is transient
-  and must be treated as a secret. Stream the returned file to its destination and
-  delete it afterwards. The `backup` permission is strictly opt-in: an empty
-  permission list does **not** grant it.
-- `getOAuthToken(providerKey?)` returns the token for a named provider (or the
-  legacy / sole provider when omitted). A plugin declares one OAuth provider as an
-  object or several as a map (`"oauth": { "google": {...}, "dropbox": {...} }`);
-  the hub stores and refreshes one token per provider.
+- `getConfig()` returns the config **plus an injected `hub_id`** — a stable hub
+  identifier the hub adds to the runtime copy at start. It is not persisted and never
+  appears in `config.schema.json`.
 - There is **no** storage, timer, HTTP or TTS/STT helper on `api`. Plugins use Node
   builtins; for durable data, write under `process.env.DOIMUS_DATA` (default
   `~/.doimus`), never `/tmp`.
@@ -180,7 +168,7 @@ A plugin may declare the capabilities it needs in the `doimus` block of its
 }
 ```
 
-**Allowlist**: `voice`, `notifications`, `location`, `camera`, `storage`, `backup`,
+**Allowlist**: `voice`, `notifications`, `location`, `camera`, `storage`,
 `devices:read`, `devices:write`, `devices:virtual`. Unknown permissions are
 rejected at install time.
 
@@ -195,7 +183,6 @@ security control.
 | Capability | Gates |
 |---|---|
 | `camera` | `api.sendMjpegFrame`, `api.updateDeviceImage`, `api.sendWebrtcSignaling` |
-| `backup` | `api.requestBackup` — strict opt-in even for legacy plugins (no empty-list bypass) |
 | `voice`, `location`, `storage`, `notifications` | Reserved — no API is gated by these yet |
 | `devices:read` | `api.subscribeDeviceEvents` (and the snapshot + event fan-out it enables) |
 | `devices:write` | `api.setDeviceValue` (commands to foreign devices) and `updateDeviceState` aimed at a device the plugin does not own |
@@ -764,8 +751,7 @@ Communication: **newline-delimited JSON** over stdin/stdout.
 { "type": "device_event",     "plugin_id": "...", "device_id": "uuid", "source_plugin_id": "...", "device_name": "Living room lamp", "device_type": "light", "device_capabilities": ["on", "brightness"], "state": { "on": true } }
 { "type": "device_snapshot",  "plugin_id": "...", "devices": [ { id, name, type, room, plugin_id, state, capabilities }, ... ] }   // once per accepted subscribe_events
 { "type": "set_config",       "plugin_id": "...", "config": "<json-string>" }
-{ "type": "set_oauth_tokens", "plugin_id": "...", "provider": "google", "tokens": { "access_token": "...", "refresh_token": "...", "token_type": "Bearer", "expires_at": 0 } }
-{ "type": "backup_result",    "plugin_id": "...", "request_id": "uuid", "ok": true, "result": { "path": "...", "filename": "...", "size": 0, "created_at": "...", "mode": "safe" } }
+{ "type": "set_oauth_tokens", "plugin_id": "...", "tokens": { "access_token": "...", "refresh_token": "...", "token_type": "Bearer", "expires_at": 0 } }
 { "type": "stop",             "plugin_id": "..." }   // unload one plugin
 { "type": "stop" }                                   // unload the whole host
 ```
@@ -783,7 +769,6 @@ Communication: **newline-delimited JSON** over stdin/stdout.
 { "type": "webrtc_signaling", "plugin_id": "...", "device_id": "uuid", "webrtc_signaling": { } }
 { "type": "subscribe_events", "plugin_id": "..." }                     // requires devices:read
 { "type": "device_command",   "plugin_id": "...", "device_id": "uuid", "key": "color_temp", "value": 3000 }   // requires devices:write
-{ "type": "backup_request",   "plugin_id": "...", "request_id": "uuid", "mode": "safe", "passphrase": "" }   // requires explicit backup permission
 { "type": "started",          "plugin_id": "...", "ok": true }   // reply to start: start() ran (or load failed)
 { "type": "command_result",   "plugin_id": "...", "command_id": "n", "device_id": "uuid", "key": "on", "ok": true, "error": "..." }
 { "type": "action_result",    "plugin_id": "...", "action_id": "n", "ok": true, "result": { } }
@@ -925,8 +910,8 @@ validation would reject values the app produced:
 Keywords fall into three groups: **hub-enforced** (`type`, `required`, `minimum`/
 `maximum`, `maxLength`, `pattern`, `oneOf`/`enum`, nested `properties`, `items`, `advanced`,
 `showWhen`, `format: "password"`); **app-only presentation** (`title`, `description`,
-`placeholder`, `default`, `helpUrl`, `discover`, `add`, `groups`/`group`, the
-`oauth_url` / `web_auth_capture` field types, and `provider` on an `oauth_url` field to select one of a plugin's named OAuth providers); and **ignored** (`anyOf`, legacy
+`placeholder`, `default`, `helpUrl`, `discover`, `add`, `groups`/`group`, and the
+`oauth_url` and `web_auth_capture` field types); and **ignored** (`anyOf`, legacy
 `condition.functionBody`, `minLength`, and every `format` except `password`). `type: "secret"` is masked by the app and redacted by the hub like
 `format: "password"`. `make schema-lint` rejects unsupported keywords and types.
 
@@ -953,7 +938,6 @@ Keywords fall into three groups: **hub-enforced** (`type`, `required`, `minimum`
 | `"showWhen": {"field": "...", "equals"\|"notEquals"\|"in"\|"notIn": ...}` | Declarative visibility, evaluated by **both** the app and the hub. The legacy `condition.functionBody` is evaluated by neither and is rejected by the linter, so `required` is never enforced on those fields. |
 | `"discover": {"action": "...", "params": {...}, "valueKey": "ip", "labelKey": "name", "hint": "..."}` | The app renders a "Scan" button that calls `POST /api/v1/plugins/:id/action` and offers the returned `{"candidates":[{"name","ip"}]}` as a pick list which fills the field. Manual entry remains available. |
 | `"helpUrl": "https://..."` | Renders a "Where do I find this?" link. Prefer it to a paragraph of `description`. |
-| `"provider": "google"` (on an `oauth_url` field) | Selects which named OAuth provider of a multi-provider plugin the Authenticate button connects. |
 
 The `doimus` block of `package.json` additionally supports
 `"test_action": "<action>"`, which names the action behind

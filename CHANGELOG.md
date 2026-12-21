@@ -7,20 +7,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.1.4] - 2026-12-21
-
-### Added
-
-- Plugin backup capability: `api.requestBackup({ mode, passphrase })` requires
-  the explicit `backup` permission. The hub builds a safe or migration archive
-  into the requesting plugin's data directory (migration requires a passphrase)
-  and injects `hub_timezone` into plugin runtime config for schedules.
-- Multi-provider OAuth: `doimus.oauth` accepts a map of named providers,
-  `plugin_oauth` is keyed by `(plugin_id, provider)` with per-provider refresh,
-  provider blocks support `auth_params` and PKCE (`"pkce": true`),
-  `api.getOAuthToken(providerKey?)` reads a named provider, and `oauth_url`
-  schema fields accept an app-only `provider` key.
-
 ## [0.1.3] - 2026-12-21
 
 ### Added
@@ -171,7 +157,6 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
-[0.1.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.4
 [0.1.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.3
 [0.1.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.2
 [0.1.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.1

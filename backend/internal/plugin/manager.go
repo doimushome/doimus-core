@@ -70,9 +70,9 @@ func validateGitURL(url string) error {
 type pluginPackage struct {
 	Version string `json:"version"`
 	Doimus  *struct {
-		Permissions []string        `json:"permissions"`
-		OAuth       *OAuthProviders `json:"oauth"`
-		Setup       *PluginSetup    `json:"setup"`
+		Permissions []string                `json:"permissions"`
+		OAuth       *registry.OAuthProvider `json:"oauth"`
+		Setup       *PluginSetup            `json:"setup"`
 		// Actions the plugin exposes so the app can offer them (e.g. a per-device
 		// "Refresh"). Declared so a client can render the control without
 		// hardcoding a plugin id or an action name.
@@ -279,8 +279,6 @@ type Manager struct {
 	installDir       string
 	localPluginsRoot string // where locally developed repos live (dev only)
 	dataDir          string
-	hubTimezone      string
-	backupBuilder    BackupBuilder
 	// installDeps installs a plugin's JS dependencies. A seam so the tests
 	// can assert the layout without running npm.
 	installDeps      func(pluginDir string, pinned bool) ([]byte, error)
@@ -845,35 +843,6 @@ func processAlive(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// SetHubTimezone sets the hub's configured IANA zone (may be empty); it is
-// injected into plugin runtime config as hub_timezone so schedules use local
-// wall time.
-func (m *Manager) SetHubTimezone(tz string) {
-	m.mu.Lock()
-	m.hubTimezone = tz
-	m.mu.Unlock()
-}
-
-// SetBackupBuilder installs the hub archive builder service used by
-// api.requestBackup.
-func (m *Manager) SetBackupBuilder(b BackupBuilder) {
-	m.mu.Lock()
-	m.backupBuilder = b
-	m.mu.Unlock()
-}
-
-func (m *Manager) getHubTimezone() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.hubTimezone
-}
-
-func (m *Manager) getBackupBuilder() BackupBuilder {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.backupBuilder
 }
 
 // NewManager creates a Manager and reloads persisted plugins from the store.
@@ -1762,8 +1731,8 @@ func (m *Manager) computeIntegrityHash(packageName string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// readOAuthConfig reads the OAuth2 provider configs from a plugin's package.json.
-func (m *Manager) readOAuthConfig(packageName string) *OAuthProviders {
+// readOAuthConfig reads the OAuth2 provider config from a plugin's package.json.
+func (m *Manager) readOAuthConfig(packageName string) *registry.OAuthProvider {
 	pkg, err := m.readPackageJSON(packageName)
 	if err != nil || pkg.Doimus == nil {
 		return nil
@@ -1771,49 +1740,32 @@ func (m *Manager) readOAuthConfig(packageName string) *OAuthProviders {
 	return pkg.Doimus.OAuth
 }
 
-// ResolveOAuthProvider reads the OAuth provider config for a plugin and returns
-// its canonical key plus the config merged with the encrypted client_secret
-// from the DB if available (SEC-29). An empty key resolves the legacy provider
-// or a sole named provider.
-func (m *Manager) ResolveOAuthProvider(pluginID, providerKey string) (string, *registry.OAuthProvider, error) {
+// GetOAuthProvider reads the OAuth2 provider config from the plugin's package.json
+// and merges the encrypted client_secret from the DB if available (SEC-29).
+func (m *Manager) GetOAuthProvider(pluginID string) (*registry.OAuthProvider, error) {
 	m.mu.RLock()
 	p, ok := m.plugins[pluginID]
 	m.mu.RUnlock()
 	if !ok {
-		return "", nil, fmt.Errorf("plugin %q not found", pluginID)
+		return nil, fmt.Errorf("plugin %q not found", pluginID)
 	}
 	pkg, err := m.readPackageJSON(p.PackageName)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	if pkg.Doimus == nil || pkg.Doimus.OAuth == nil {
-		return "", nil, fmt.Errorf("plugin %q has no OAuth config in package.json", pluginID)
+		return nil, fmt.Errorf("plugin %q has no OAuth config in package.json", pluginID)
 	}
-	canonical, configured, ok := pkg.Doimus.OAuth.Resolve(providerKey)
-	if !ok || configured == nil {
-		if providerKey != "" {
-			return "", nil, fmt.Errorf("plugin %q has no OAuth provider %q", pluginID, providerKey)
-		}
-		return "", nil, fmt.Errorf("plugin %q requires an OAuth provider key", pluginID)
-	}
-	provider := *configured
+	provider := pkg.Doimus.OAuth
 	// SEC-29: prefer encrypted client_secret stored in DB over plaintext from package.json.
-	storedSecret, err := m.store.GetOAuthClientSecret(pluginID, canonical)
+	storedSecret, err := m.store.GetOAuthClientSecret(pluginID)
 	if err != nil {
-		m.log.Warn("failed to read stored OAuth client secret",
-			"plugin_id", pluginID, "provider", canonical, "error", err)
+		m.log.Warn("failed to read stored OAuth client secret", "plugin_id", pluginID, "error", err)
 	}
 	if storedSecret != "" {
 		provider.ClientSecret = storedSecret
 	}
-	return canonical, &provider, nil
-}
-
-// GetOAuthProvider reads the OAuth2 provider config from the plugin's package.json
-// and merges the encrypted client_secret from the DB if available (SEC-29).
-func (m *Manager) GetOAuthProvider(pluginID, providerKey string) (*registry.OAuthProvider, error) {
-	_, provider, err := m.ResolveOAuthProvider(pluginID, providerKey)
-	return provider, err
+	return provider, nil
 }
 
 // GetPluginSetup returns the plugin's declared setup flow, if it has one.
@@ -2006,18 +1958,12 @@ func (m *Manager) Install(packageName, repository string, cfg map[string]any) (*
 	m.forgetUpdateCheck(id)
 
 	// SEC-29: Migrate OAuth client_secret from package.json to encrypted DB storage.
-	if oas := m.readOAuthConfig(packageName); oas != nil {
-		for key, oa := range oas.All() {
-			if oa == nil || oa.ClientSecret == "" {
-				continue
-			}
-			if err := m.store.SaveOAuthClientSecret(id, key, oa.ClientSecret); err != nil {
-				m.log.Warn("failed to migrate OAuth client_secret to DB",
-					"plugin_id", id,
-					"provider", key,
-					"error", err,
-				)
-			}
+	if oa := m.readOAuthConfig(packageName); oa != nil && oa.ClientSecret != "" {
+		if err := m.store.SaveOAuthClientSecret(id, oa.ClientSecret); err != nil {
+			m.log.Warn("failed to migrate OAuth client_secret to DB",
+				"plugin_id", id,
+				"error", err,
+			)
 		}
 	}
 
@@ -2401,8 +2347,7 @@ func (m *Manager) runtimeConfig(cfg map[string]any) map[string]any {
 		m.log.Debug("no hub coordinates configured; plugins needing position will report unconfigured")
 	}
 	runtimeCfg := cfg
-	hubTimezone := m.getHubTimezone()
-	if hubID != "" || hubLocOK || hubTimezone != "" {
+	if hubID != "" || hubLocOK {
 		if runtimeCfg == nil {
 			runtimeCfg = make(map[string]any)
 		}
@@ -2413,9 +2358,6 @@ func (m *Manager) runtimeConfig(cfg map[string]any) map[string]any {
 		if hubLocOK {
 			runtimeCfg["hub_latitude"] = hubLat
 			runtimeCfg["hub_longitude"] = hubLon
-		}
-		if hubTimezone != "" {
-			runtimeCfg["hub_timezone"] = hubTimezone
 		}
 	}
 	return runtimeCfg
@@ -2614,25 +2556,21 @@ func (m *Manager) SetEnabled(id string, enabled bool) (*Plugin, error) {
 	return p, nil
 }
 
-// getOAuthTokens retrieves stored OAuth tokens for every provider of a plugin.
-func (m *Manager) getOAuthTokens(pluginID string) map[string]*OAuthTokenData {
-	all, err := m.store.GetAllOAuthTokens(pluginID)
+// getOAuthTokens retrieves stored OAuth tokens for a plugin, if available.
+func (m *Manager) getOAuthTokens(pluginID string) *OAuthTokenData {
+	tokens, err := m.store.GetOAuthTokens(pluginID)
 	if err != nil {
 		return nil
 	}
-	out := make(map[string]*OAuthTokenData, len(all))
-	for _, tokens := range all {
-		if tokens == nil || tokens.AccessToken == "" {
-			continue
-		}
-		out[tokens.Provider] = &OAuthTokenData{
-			AccessToken:  tokens.AccessToken,
-			RefreshToken: tokens.RefreshToken,
-			TokenType:    tokens.TokenType,
-			ExpiresAt:    tokens.ExpiresAt,
-		}
+	if tokens.AccessToken == "" {
+		return nil
 	}
-	return out
+	return &OAuthTokenData{
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		TokenType:    tokens.TokenType,
+		ExpiresAt:    tokens.ExpiresAt,
+	}
 }
 
 // HubDeviceEventSource identifies writes that originated in the hub itself
@@ -2878,8 +2816,8 @@ func (m *Manager) Action(pluginID, action string, params map[string]any) (json.R
 	return sb.SendAction(ctx, action, params)
 }
 
-// SetOAuthTokens pushes refreshed OAuth tokens for one provider to the plugin sandbox.
-func (m *Manager) SetOAuthTokens(pluginID, provider string, tokens *OAuthTokenData) {
+// SetOAuthTokens pushes refreshed OAuth tokens to the plugin sandbox.
+func (m *Manager) SetOAuthTokens(pluginID string, tokens *OAuthTokenData) {
 	if tokens == nil {
 		return
 	}
@@ -2887,7 +2825,7 @@ func (m *Manager) SetOAuthTokens(pluginID, provider string, tokens *OAuthTokenDa
 	sb, ok := m.sandboxes[pluginID]
 	m.mu.RUnlock()
 	if ok && sb != nil {
-		_ = sb.SetOAuthTokens(provider, tokens)
+		_ = sb.SetOAuthTokens(tokens)
 	}
 }
 
@@ -3196,19 +3134,6 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		},
 		OnEventSubscribe: m.deviceSnapshotJSON,
 		OnDeviceCommand:  m.handleDeviceCommand,
-		OnBackupRequest: func(req BackupRequest) (BackupResult, error) {
-			builder := m.getBackupBuilder()
-			if builder == nil {
-				return BackupResult{}, fmt.Errorf("backup is unavailable")
-			}
-			if pluginData == "" {
-				return BackupResult{}, fmt.Errorf("plugin data directory is unavailable")
-			}
-			if err := os.MkdirAll(pluginData, 0o770); err != nil {
-				return BackupResult{}, fmt.Errorf("prepare plugin data directory: %w", err)
-			}
-			return builder(req, pluginData)
-		},
 		OnCrash: func(err error) {
 			m.handlePluginFailure(p.ID, err.Error(), "crashed")
 		},
@@ -3261,10 +3186,10 @@ func (m *Manager) startPlugin(p *Plugin) error {
 	p.LastStarted = time.Now()
 
 	// Inject OAuth tokens if available.
-	for provider, tokens := range m.getOAuthTokens(p.ID) {
-		if err := sb.SetOAuthTokens(provider, tokens); err != nil {
+	if tokens := m.getOAuthTokens(p.ID); tokens != nil {
+		if err := sb.SetOAuthTokens(tokens); err != nil {
 			m.log.Warn("failed to inject OAuth tokens into sandbox",
-				"plugin_id", p.ID, "provider", provider, "error", err)
+				"plugin_id", p.ID, "error", err)
 		}
 	}
 

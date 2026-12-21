@@ -59,11 +59,6 @@ var Catalog = map[string]Permission{
 		Label:       "Storage",
 		Description: "Read and write files on the hub.",
 	},
-	"backup": {
-		Key:         "backup",
-		Label:       "Back up the hub",
-		Description: "Create a backup archive of the hub and its settings.",
-	},
 	// Orchestration keys: see PLUGIN.md §1.3.1 for the read/write/virtual split.
 	"devices:read": {
 		Key:         "devices:read",
