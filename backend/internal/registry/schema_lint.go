@@ -27,6 +27,8 @@ var schemaFieldKeys = map[string]bool{
 	"buttonLabel": true, "doneLabel": true, "url": true,
 	"successUrlContains": true, "extractScript": true, "capture": true,
 	"webAuth": true, "script": true, "condition": true,
+	// oauth_url provider key (plugin with several OAuth providers)
+	"provider": true,
 	// web_login declaration keys (sibling of web_auth_capture):
 	// the field names the plugin actions the hub setup page may drive.
 	"action": true, "codeAction": true, "statusAction": true,

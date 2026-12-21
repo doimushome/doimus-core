@@ -95,7 +95,7 @@
         "schema": {
           "type": "object",
           "properties": {
-            "authenticate": { "type": "oauth_url", "title": "Authenticate" }
+            "authenticate": { "type": "oauth_url", "title": "Authenticate", "provider": "google" }
           }
         }
       }

@@ -2,7 +2,7 @@ package api
 
 import (
 	"encoding/json"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -289,7 +289,7 @@ func TestOAuthExchangeHandler_EmptyBody(t *testing.T) {
 func newTestStoreWithOAuthToken(t *testing.T, pluginID, accessToken, refreshToken string, expiresAt *time.Time) *registry.Store {
 	t.Helper()
 	store := newTestStoreWithConfig(t, map[string]string{})
-	if err := store.SaveOAuthTokens(pluginID, accessToken, refreshToken, "Bearer", expiresAt); err != nil {
+	if err := store.SaveOAuthTokens(pluginID, "", accessToken, refreshToken, "Bearer", expiresAt); err != nil {
 		t.Fatalf("SaveOAuthTokens: %v", err)
 	}
 	return store
@@ -517,7 +517,7 @@ func TestExchangeCode(t *testing.T) {
 
 	result, err := exchangeCode(&registry.OAuthProvider{
 		TokenURL: srv.URL + "/token",
-	}, "the-code")
+	}, "the-code", "")
 	if err != nil {
 		t.Fatalf("exchangeCode: %v", err)
 	}

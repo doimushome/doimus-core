@@ -23,6 +23,25 @@ import (
 //go:embed shim/runner-native.js
 var runnerJSNative []byte
 
+// BackupRequest is a plugin's request for a hub backup archive. Passphrase is
+// transient and must never be logged or persisted.
+type BackupRequest struct {
+	Mode       string
+	Passphrase string
+}
+
+// BackupResult describes the archive written into the plugin's data directory.
+type BackupResult struct {
+	Path      string    `json:"path"`
+	Filename  string    `json:"filename"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+	Mode      string    `json:"mode"`
+}
+
+// BackupBuilder writes a hub archive into destDir and returns its metadata.
+type BackupBuilder func(req BackupRequest, destDir string) (BackupResult, error)
+
 // SandboxConfig holds the configuration for a single plugin.
 type SandboxConfig struct {
 	PluginID    string
@@ -69,6 +88,10 @@ type SandboxConfig struct {
 
 	// OnDeviceCommand services api.setDeviceValue after the devices:write gate.
 	OnDeviceCommand func(sourcePluginID, deviceID, key string, value any)
+
+	// OnBackupRequest services api.requestBackup after the explicit backup
+	// permission gate.
+	OnBackupRequest func(req BackupRequest) (BackupResult, error)
 }
 
 // Sandbox is the per-plugin view onto a Host process. It carries the plugin's
@@ -96,6 +119,8 @@ type Sandbox struct {
 	pendingCommands map[string]chan commandResult
 	// readyCh receives the runner's "started" reply (true = loaded).
 	readyCh chan bool
+	// backupBusy guards single-flight backup requests per plugin.
+	backupBusy bool
 	// lastStartError is the runner's most recent error message, surfaced by
 	// WaitStarted so a plugin that fails to load reports why (e.g. a missing
 	// module) instead of only "plugin failed to start". Guarded by mu.
@@ -194,6 +219,10 @@ type incomingMessage struct {
 	CommandID string          `json:"command_id,omitempty"`
 	OK        *bool           `json:"ok,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
+	// Backup request (plugin → hub). Passphrase is transient and never logged.
+	RequestID  string `json:"request_id,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Passphrase string `json:"passphrase,omitempty"`
 	// Memory heartbeat (plugin → hub): one reading per process, sent by the
 	// runner. It names no plugin, so the host records it and attributes it to the
 	// process's members rather than routing it.
@@ -213,6 +242,7 @@ type outgoingMessage struct {
 	Key                string              `json:"key,omitempty"`
 	Value              any                 `json:"value,omitempty"`
 	Tokens             any                 `json:"tokens,omitempty"`              // OAuth tokens for set_oauth_tokens message
+	Provider           string              `json:"provider,omitempty"`            // OAuth provider key for set_oauth_tokens
 	WebrtcSignaling    any                 `json:"webrtc_signaling,omitempty"`    // WebRTC command from mobile → plugin
 	SourcePluginID     string              `json:"source_plugin_id,omitempty"`    // originating plugin for device_event
 	State              map[string]any      `json:"state,omitempty"`               // device_event payload
@@ -222,6 +252,10 @@ type outgoingMessage struct {
 	Action             string              `json:"action,omitempty"`              // plugin-defined action name
 	ActionID           string              `json:"action_id,omitempty"`           // correlator for the result
 	CommandID          string              `json:"command_id,omitempty"`          // correlator for a device command
+	RequestID          string              `json:"request_id,omitempty"`          // correlator for a backup request
+	OK                 *bool               `json:"ok,omitempty"`                  // backup_result success flag
+	Result             json.RawMessage     `json:"result,omitempty"`              // backup_result payload
+	Error              string              `json:"error,omitempty"`               // backup_result failure message
 	Params             map[string]any      `json:"params,omitempty"`              // action parameters
 	Devices            json.RawMessage     `json:"devices,omitempty"`             // device_snapshot: the full graph after a subscribe
 }
@@ -445,10 +479,10 @@ func (s *Sandbox) SetConfig(cfgJSON string) error {
 	return s.send(outgoingMessage{Type: "set_config", Config: cfgJSON})
 }
 
-// SetOAuthTokens sends OAuth tokens to the plugin sandbox.
-// The plugin can access them via api.getOAuthToken().
-func (s *Sandbox) SetOAuthTokens(tokens *OAuthTokenData) error {
-	return s.send(outgoingMessage{Type: "set_oauth_tokens", Tokens: tokens})
+// SetOAuthTokens sends OAuth tokens for one provider to the plugin sandbox.
+// The plugin can access them via api.getOAuthToken(provider).
+func (s *Sandbox) SetOAuthTokens(provider string, tokens *OAuthTokenData) error {
+	return s.send(outgoingMessage{Type: "set_oauth_tokens", Provider: provider, Tokens: tokens})
 }
 
 // SendWebrtcCommand relays a WebRTC signaling message from the mobile app to the plugin.
@@ -756,6 +790,72 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 			s.cfg.OnWarning(s.cfg.PluginID, msg.Code, msg.Message)
 		}
 
+	case "backup_request":
+		s.handleBackupRequest(msg)
+
+	}
+}
+
+// handleBackupRequest services api.requestBackup. The backup permission is
+// strict opt-in: unlike legacy keys, an empty permission list does not grant
+// it, because an archive can expose the hub's database and configuration.
+func (s *Sandbox) handleBackupRequest(msg incomingMessage) {
+	if msg.RequestID == "" {
+		s.cfg.Log.Warn("backup_request dropped: missing request_id", "plugin_id", s.cfg.PluginID)
+		return
+	}
+	if !slices.Contains(s.cfg.Permissions, "backup") {
+		s.denyPermission("requestBackup", "backup")
+		s.replyBackup(msg.RequestID, false, nil, `api.requestBackup requires the "backup" permission`)
+		return
+	}
+	if s.cfg.OnBackupRequest == nil {
+		s.replyBackup(msg.RequestID, false, nil, "backup is unavailable")
+		return
+	}
+
+	s.mu.Lock()
+	if s.backupBusy {
+		s.mu.Unlock()
+		s.replyBackup(msg.RequestID, false, nil, "a backup is already in progress")
+		return
+	}
+	s.backupBusy = true
+	s.mu.Unlock()
+
+	req := BackupRequest{Mode: msg.Mode, Passphrase: msg.Passphrase}
+	s.cfg.Log.Info("plugin backup requested", "plugin_id", s.cfg.PluginID, "mode", req.Mode)
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.backupBusy = false
+			s.mu.Unlock()
+		}()
+		res, err := s.cfg.OnBackupRequest(req)
+		if err != nil {
+			s.cfg.Log.Error("plugin backup failed", "plugin_id", s.cfg.PluginID, "error", err)
+			s.replyBackup(msg.RequestID, false, nil, err.Error())
+			return
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			s.replyBackup(msg.RequestID, false, nil, "failed to encode backup result")
+			return
+		}
+		s.replyBackup(msg.RequestID, true, raw, "")
+	}()
+}
+
+func (s *Sandbox) replyBackup(requestID string, ok bool, result json.RawMessage, errMsg string) {
+	if err := s.send(outgoingMessage{
+		Type:      "backup_result",
+		RequestID: requestID,
+		OK:        &ok,
+		Result:    result,
+		Error:     errMsg,
+	}); err != nil {
+		s.cfg.Log.Warn("backup_result not delivered",
+			"plugin_id", s.cfg.PluginID, "error", err)
 	}
 }
 

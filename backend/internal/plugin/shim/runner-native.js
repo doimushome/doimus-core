@@ -32,9 +32,12 @@
  *   { "type": "image",             "plugin_id": "...", "device_id": "uuid", "image_key": "condition", "image_mime": "image/svg+xml", "image_path": "/tmp/.../image.bin" }
  *   { "type": "subscribe_events",  "plugin_id": "..." }
  *   { "type": "device_command",    "plugin_id": "...", "device_id": "uuid", "key": "color_temp", "value": 3000 }  (requires devices:write)
+ *   { "type": "backup_request",    "plugin_id": "...", "request_id": "uuid", "mode": "safe", "passphrase": "" }  (requires backup)
+ *   { "type": "backup_result",     "plugin_id": "...", "request_id": "uuid", "ok": true, "result": { path, filename, size, created_at, mode } }
  */
 
 const readline = require("readline");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -334,9 +337,37 @@ function makeApi(pluginId) {
       return st ? st.config : {};
     },
 
-    getOAuthToken() {
+    // Ask the hub to build a hub backup archive into this plugin's own data
+    // directory. The hub writes the file (it never travels through the JSON
+    // pipe) and resolves with { path, filename, size, created_at, mode }.
+    requestBackup(options = {}) {
+      if (!requirePermission(pluginId, "requestBackup", "backup")) {
+        return Promise.reject(new Error('api.requestBackup requires the "backup" permission'));
+      }
       const st = state();
-      return st ? st.oauthTokens : null;
+      if (!st) return Promise.reject(new Error("plugin is not running"));
+      const requestId = crypto.randomUUID();
+      return new Promise((resolve, reject) => {
+        st.pendingBackups.set(requestId, { resolve, reject });
+        send({
+          type: "backup_request",
+          plugin_id: pluginId,
+          request_id: requestId,
+          mode: options.mode || "safe",
+          passphrase: options.passphrase || "",
+        });
+      });
+    },
+
+    getOAuthToken(providerKey) {
+      const st = state();
+      if (!st || !st.oauthTokens) return null;
+      if (providerKey !== undefined && providerKey !== null && providerKey !== "") {
+        return st.oauthTokens[providerKey] || null;
+      }
+      if (st.oauthTokens[""]) return st.oauthTokens[""];
+      const keys = Object.keys(st.oauthTokens);
+      return keys.length === 1 ? st.oauthTokens[keys[0]] : null;
     },
 
     log,
@@ -399,6 +430,12 @@ function unloadPlugin(pluginId) {
       st.instance.stop();
     }
   } catch (_) {}
+  if (st.pendingBackups && st.pendingBackups.size > 0) {
+    for (const pending of st.pendingBackups.values()) {
+      pending.reject(new Error("plugin stopped"));
+    }
+    st.pendingBackups.clear();
+  }
   evictPluginCache(st.packageName);
   plugins.delete(pluginId);
 }
@@ -450,7 +487,8 @@ rl.on("line", (line) => {
           Array.isArray(msg.permissions) && msg.permissions.length > 0
             ? msg.permissions
             : null,
-        oauthTokens: null,
+        oauthTokens: {},
+        pendingBackups: new Map(),
         deviceEventHandler: null,
         commandHandler: null,
         actionHandler: null,
@@ -531,7 +569,28 @@ rl.on("line", (line) => {
 
     case "set_oauth_tokens": {
       const st = plugins.get(pluginId);
-      if (st) st.oauthTokens = msg.tokens || null;
+      if (!st) break;
+      if (!st.oauthTokens) st.oauthTokens = {};
+      const key = msg.provider || "";
+      if (msg.tokens) {
+        st.oauthTokens[key] = msg.tokens;
+      } else {
+        delete st.oauthTokens[key];
+      }
+      break;
+    }
+
+    case "backup_result": {
+      const st = plugins.get(pluginId);
+      if (!st || !msg.request_id) break;
+      const pending = st.pendingBackups.get(msg.request_id);
+      if (!pending) break;
+      st.pendingBackups.delete(msg.request_id);
+      if (msg.ok) {
+        pending.resolve(msg.result || {});
+      } else {
+        pending.reject(new Error(msg.error || "backup failed"));
+      }
       break;
     }
 

@@ -262,6 +262,8 @@ func main() {
 		log.Error("init plugin manager", "error", err)
 		os.Exit(1)
 	}
+	mgr.SetHubTimezone(cfg.Timezone)
+	mgr.SetBackupBuilder(pluginBackupBuilder(cfg, store, api.Version))
 
 	// Let automations actuate hardware: without this the engine only mutates the
 	// hub's cached state and never sends a command to the plugin sandbox.
@@ -291,9 +293,11 @@ func main() {
 	mgr.StartLivenessMonitor()
 
 	// ── 7a. OAuth token auto-refresh ───────────────────────────────────────────
-	oauthRefresher := registry.NewOAuthRefresher(store, log, 15*time.Minute, 1*time.Hour, mgr.GetOAuthProvider, func(pluginID string, tokens *registry.OAuthTokens) {
+	oauthRefresher := registry.NewOAuthRefresher(store, log, 15*time.Minute, 1*time.Hour, func(pluginID, provider string) (*registry.OAuthProvider, error) {
+		return mgr.GetOAuthProvider(pluginID, provider)
+	}, func(pluginID, provider string, tokens *registry.OAuthTokens) {
 		if tokens != nil {
-			mgr.SetOAuthTokens(pluginID, &plugin.OAuthTokenData{
+			mgr.SetOAuthTokens(pluginID, provider, &plugin.OAuthTokenData{
 				AccessToken:  tokens.AccessToken,
 				RefreshToken: tokens.RefreshToken,
 				TokenType:    tokens.TokenType,

@@ -2,11 +2,13 @@ package api
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,8 +28,10 @@ type oauthState struct {
 }
 
 type stateEntry struct {
-	pluginID  string
-	createdAt time.Time
+	pluginID     string
+	provider     string
+	codeVerifier string
+	createdAt    time.Time
 }
 
 func newOAuthState() *oauthState {
@@ -54,22 +58,34 @@ func (os *oauthState) cleanupLoop() {
 	}
 }
 
-func (os *oauthState) generateState(pluginID string) string {
+func (os *oauthState) generateState(pluginID string, opts ...string) string {
 	// Fiber's query/param strings may point into the reusable request buffer;
 	// the state entry outlives the request, so own a copy.
 	pluginID = strings.Clone(pluginID)
+	provider, verifier := "", ""
+	if len(opts) > 0 {
+		provider = strings.Clone(opts[0])
+	}
+	if len(opts) > 1 {
+		verifier = strings.Clone(opts[1])
+	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return ""
 	}
 	nonce := hex.EncodeToString(b)
 	os.mu.Lock()
-	os.states[nonce] = stateEntry{pluginID: pluginID, createdAt: time.Now()}
+	os.states[nonce] = stateEntry{
+		pluginID:     pluginID,
+		provider:     provider,
+		codeVerifier: verifier,
+		createdAt:    time.Now(),
+	}
 	os.mu.Unlock()
 	return nonce
 }
 
-func (os *oauthState) consumeState(state string) (string, bool) {
+func (os *oauthState) consumeStateEntry(state string) (stateEntry, bool) {
 	os.mu.Lock()
 	entry, ok := os.states[state]
 	if ok {
@@ -77,12 +93,33 @@ func (os *oauthState) consumeState(state string) (string, bool) {
 	}
 	os.mu.Unlock()
 	if !ok {
-		return "", false
+		return stateEntry{}, false
 	}
 	if time.Since(entry.createdAt) > os.stateTTL {
+		return stateEntry{}, false
+	}
+	return entry, true
+}
+
+func (os *oauthState) consumeState(state string) (string, bool) {
+	entry, ok := os.consumeStateEntry(state)
+	if !ok {
 		return "", false
 	}
 	return entry.pluginID, true
+}
+
+func newPKCEVerifier() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func pkceChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // authorizeURLHandler returns the authorization URL for a plugin's OAuth flow.
@@ -102,7 +139,8 @@ func authorizeURLHandler(oauth *oauthState, setup *setupTokens, mgr *plugin.Mana
 			return badRequest(c, "plugin_id is required")
 		}
 
-		provider, err := mgr.GetOAuthProvider(pluginID)
+		providerKey := c.Query("provider")
+		canonical, provider, err := mgr.ResolveOAuthProvider(pluginID, providerKey)
 		if err != nil {
 			// Not an OAuth plugin. If it declares a setup flow, send the app to
 			// the hub's setup page instead — that is how the Tuya account link
@@ -133,8 +171,18 @@ func authorizeURLHandler(oauth *oauthState, setup *setupTokens, mgr *plugin.Mana
 			}
 			return badRequest(c, fmt.Sprintf("plugin has no OAuth config: %v", err))
 		}
+		if strings.TrimSpace(provider.AuthorizationURL) == "" || strings.TrimSpace(provider.ClientID) == "" {
+			return badRequest(c, fmt.Sprintf("OAuth provider %q is not configured: missing authorization_url or client_id", canonical))
+		}
 
-		state := oauth.generateState(pluginID)
+		verifier := ""
+		if provider.PKCE {
+			verifier, err = newPKCEVerifier()
+			if err != nil {
+				return serverError(c, log, fmt.Errorf("generate PKCE verifier: %w", err))
+			}
+		}
+		state := oauth.generateState(pluginID, canonical, verifier)
 		if state == "" {
 			return serverError(c, log, fmt.Errorf("failed to generate state nonce"))
 		}
@@ -171,9 +219,20 @@ func authorizeURLHandler(oauth *oauthState, setup *setupTokens, mgr *plugin.Mana
 			authURL += "&scope=" + url.QueryEscape(strings.Join(provider.Scopes, " "))
 		}
 		authURL += "&response_type=code"
+		for key, value := range provider.AuthParams {
+			if key == "" {
+				continue
+			}
+			authURL += "&" + url.QueryEscape(key) + "=" + url.QueryEscape(value)
+		}
+		if verifier != "" {
+			authURL += "&code_challenge=" + url.QueryEscape(pkceChallenge(verifier))
+			authURL += "&code_challenge_method=S256"
+		}
 
 		log.Debug("OAuth authorize URL generated",
 			"plugin_id", pluginID,
+			"provider", canonical,
 			"redirect_mode", mode,
 			"redirect_uri", redirectURI,
 		)
@@ -204,19 +263,19 @@ func oauthExchangeHandler(oauth *oauthState, mgr *plugin.Manager, store *registr
 			return badRequest(c, "code or state too long")
 		}
 
-		pluginID, valid := oauth.consumeState(body.State)
+		entry, valid := oauth.consumeStateEntry(body.State)
 		if !valid {
 			log.Warn("OAuth exchange with invalid or expired state")
 			return badRequest(c, "invalid or expired state")
 		}
 
-		if err := exchangeAndSaveTokens(mgr, store, pluginID, body.Code); err != nil {
-			log.Error("OAuth exchange failed", "plugin_id", pluginID, "error", err)
+		if err := exchangeAndSaveTokens(mgr, store, entry.pluginID, entry.provider, body.Code, entry.codeVerifier); err != nil {
+			log.Error("OAuth exchange failed", "plugin_id", entry.pluginID, "provider", entry.provider, "error", err)
 			return serverError(c, log, err)
 		}
 
-		log.Info("OAuth tokens saved via exchange", "plugin_id", pluginID)
-		return ok(c, fiber.Map{"status": "ok", "plugin_id": pluginID})
+		log.Info("OAuth tokens saved via exchange", "plugin_id", entry.pluginID, "provider", entry.provider)
+		return ok(c, fiber.Map{"status": "ok", "plugin_id": entry.pluginID, "provider": entry.provider})
 	}
 }
 
@@ -245,20 +304,20 @@ func oauthCallbackHandler(oauth *oauthState, mgr *plugin.Manager, store *registr
 			return c.Redirect(fmt.Sprintf("doimus://auth?status=error&message=%s", url.QueryEscape("missing code or state")), 302)
 		}
 
-		pluginID, valid := oauth.consumeState(state)
+		entry, valid := oauth.consumeStateEntry(state)
 		if !valid {
 			log.Warn("OAuth callback with invalid or expired state")
 			return c.Redirect(fmt.Sprintf("doimus://auth?status=error&message=%s", url.QueryEscape("invalid or expired state")), 302)
 		}
 
-		if err := exchangeAndSaveTokens(mgr, store, pluginID, code); err != nil {
-			log.Error("OAuth token exchange failed", "plugin_id", pluginID, "error", err)
-			return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=error&message=%s", pluginID, url.QueryEscape("token exchange failed")), 302)
+		if err := exchangeAndSaveTokens(mgr, store, entry.pluginID, entry.provider, code, entry.codeVerifier); err != nil {
+			log.Error("OAuth token exchange failed", "plugin_id", entry.pluginID, "provider", entry.provider, "error", err)
+			return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=error&message=%s", entry.pluginID, url.QueryEscape("token exchange failed")), 302)
 		}
 
-		log.Info("OAuth tokens saved for plugin", "plugin_id", pluginID)
+		log.Info("OAuth tokens saved for plugin", "plugin_id", entry.pluginID, "provider", entry.provider)
 
-		return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=ok", pluginID), 302)
+		return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=ok", entry.pluginID), 302)
 	}
 }
 
@@ -311,22 +370,26 @@ func doTokenRequest(provider *registry.OAuthProvider, form url.Values) (*tokenEx
 }
 
 // exchangeCode exchanges an authorization code for tokens at the provider's token endpoint.
-func exchangeCode(provider *registry.OAuthProvider, code string) (*tokenExchangeResponse, error) {
+func exchangeCode(provider *registry.OAuthProvider, code, codeVerifier string) (*tokenExchangeResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
+	if codeVerifier != "" {
+		form.Set("code_verifier", codeVerifier)
+	}
 	return doTokenRequest(provider, form)
 }
 
 // exchangeAndSaveTokens exchanges an authorization code for tokens and persists
-// them. Shared by the deep-link exchange and the hub-callback flows.
-func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID, code string) error {
-	provider, err := mgr.GetOAuthProvider(pluginID)
+// them under the plugin's provider key. Shared by the deep-link exchange and
+// the hub-callback flows.
+func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID, providerKey, code, codeVerifier string) error {
+	provider, err := mgr.GetOAuthProvider(pluginID, providerKey)
 	if err != nil {
 		return fmt.Errorf("no OAuth config: %w", err)
 	}
 
-	tokens, err := exchangeCode(provider, code)
+	tokens, err := exchangeCode(provider, code, codeVerifier)
 	if err != nil {
 		return fmt.Errorf("token exchange failed: %w", err)
 	}
@@ -337,12 +400,11 @@ func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID,
 		expiresAt = &t
 	}
 
-	if err := store.SaveOAuthTokens(pluginID, tokens.AccessToken, tokens.RefreshToken, "Bearer", expiresAt); err != nil {
+	if err := store.SaveOAuthTokens(pluginID, providerKey, tokens.AccessToken, tokens.RefreshToken, "Bearer", expiresAt); err != nil {
 		return fmt.Errorf("save tokens: %w", err)
 	}
 	return nil
 }
-
 
 // getOAuthStatusHandler reports whether a plugin is connected.
 // GET /api/v1/auth/oauth/status/:pluginId
@@ -356,11 +418,16 @@ func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID,
 func getOAuthStatusHandler(mgr *plugin.Manager, store *registry.Store) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		pluginID := c.Params("pluginId")
+		providerKey := c.Query("provider")
+		if canonical, _, err := mgr.ResolveOAuthProvider(pluginID, providerKey); err == nil {
+			providerKey = canonical
+		}
 
-		if tokens, err := store.GetOAuthTokens(pluginID); err == nil && tokens.AccessToken != "" {
+		if tokens, err := store.GetOAuthTokens(pluginID, providerKey); err == nil && tokens.AccessToken != "" {
 			expired := tokens.ExpiresAt != nil && time.Now().After(*tokens.ExpiresAt)
 			return ok(c, fiber.Map{
 				"plugin_id":  pluginID,
+				"provider":   providerKey,
 				"configured": true,
 				"has_token":  true,
 				"expired":    expired,
@@ -368,7 +435,7 @@ func getOAuthStatusHandler(mgr *plugin.Manager, store *registry.Store) fiber.Han
 			})
 		}
 
-		if setupLinked(mgr, pluginID) {
+		if providerKey == "" && setupLinked(mgr, pluginID) {
 			return ok(c, fiber.Map{
 				"plugin_id":  pluginID,
 				"configured": true,
@@ -377,7 +444,7 @@ func getOAuthStatusHandler(mgr *plugin.Manager, store *registry.Store) fiber.Han
 			})
 		}
 
-		return ok(c, fiber.Map{"plugin_id": pluginID, "configured": false, "has_token": false})
+		return ok(c, fiber.Map{"plugin_id": pluginID, "provider": providerKey, "configured": false, "has_token": false})
 	}
 }
 
@@ -410,12 +477,15 @@ func setupLinked(mgr *plugin.Manager, pluginID string) bool {
 func refreshOAuthTokensHandler(refresher *registry.OAuthRefresher, mgr *plugin.Manager, store *registry.Store, log *slog.Logger) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		pluginID := c.Params("pluginId")
+		providerKey := c.Query("provider")
 
-		if _, err := mgr.GetOAuthProvider(pluginID); err != nil {
+		canonical, _, err := mgr.ResolveOAuthProvider(pluginID, providerKey)
+		if err != nil {
 			return badRequest(c, fmt.Sprintf("no OAuth config: %v", err))
 		}
+		providerKey = canonical
 
-		tokens, err := store.GetOAuthTokens(pluginID)
+		tokens, err := store.GetOAuthTokens(pluginID, providerKey)
 		if err != nil {
 			return badRequest(c, "no stored tokens to refresh")
 		}
@@ -423,9 +493,9 @@ func refreshOAuthTokensHandler(refresher *registry.OAuthRefresher, mgr *plugin.M
 			return badRequest(c, "no refresh token available")
 		}
 
-		updated, err := refresher.Refresh(pluginID)
+		updated, err := refresher.Refresh(pluginID, providerKey)
 		if err != nil {
-			log.Error("OAuth token refresh failed", "plugin_id", pluginID, "error", err)
+			log.Error("OAuth token refresh failed", "plugin_id", pluginID, "provider", providerKey, "error", err)
 			return serverError(c, log, fmt.Errorf("token refresh failed: %w", err))
 		}
 
@@ -434,7 +504,7 @@ func refreshOAuthTokensHandler(refresher *registry.OAuthRefresher, mgr *plugin.M
 			expiresAt = updated.ExpiresAt
 		}
 
-		log.Info("OAuth tokens refreshed for plugin", "plugin_id", pluginID)
-		return ok(c, fiber.Map{"refreshed": true, "expires_at": expiresAt})
+		log.Info("OAuth tokens refreshed for plugin", "plugin_id", pluginID, "provider", providerKey)
+		return ok(c, fiber.Map{"refreshed": true, "provider": providerKey, "expires_at": expiresAt})
 	}
 }
