@@ -18,6 +18,7 @@ import (
 	"github.com/doimus/backend/config"
 	"github.com/doimus/backend/internal/ai"
 	"github.com/doimus/backend/internal/automation"
+	"github.com/doimus/backend/internal/backup"
 	"github.com/doimus/backend/internal/catalog"
 	"github.com/doimus/backend/internal/crypto"
 	"github.com/doimus/backend/internal/diagnostics"
@@ -200,7 +201,7 @@ var PoweroffCh = make(chan struct{}, 1)
 
 // Version is the Doimus backend version. Overridden via ldflags during release builds.
 // Default: 0.0.0-dev for local development.
-var Version = "0.1.3"
+var Version = "0.1.4"
 
 const (
 	jwtExpiry    = 30 * 24 * time.Hour
@@ -231,6 +232,7 @@ func SetupRoutes(
 	oauthRefresher *registry.OAuthRefresher,
 	aiEngine *ai.Engine,
 	mcpSvc *mcp.Service,
+	backupSvc *backup.Service,
 ) {
 	auth := newAuthState()
 	pair := newPairState(filepath.Join(dataDir, "pair_state.txt"))
@@ -420,6 +422,13 @@ func SetupRoutes(
 		bh := &systemBackupHandler{store: store, dataDir: dataDir, installDir: mgr.InstallDir(), log: log}
 		v1.Get("/system/backup", bh.download)
 		v1.Post("/system/restore", bh.restore)
+		if backupSvc != nil {
+			sh := &systemBackupScheduleHandler{svc: backupSvc, log: log}
+			v1.Get("/system/backup/schedule", sh.get)
+			v1.Put("/system/backup/schedule", sh.put)
+			v1.Post("/system/backup/schedule/run", sh.run)
+			v1.Post("/system/backup/schedule/test", sh.test)
+		}
 	}
 	uh := newSystemUpdateHandler(log, nil)
 	v1.Get("/system/update/check", uh.check)

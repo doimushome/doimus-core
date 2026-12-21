@@ -20,6 +20,7 @@ import (
 	"github.com/doimus/backend/internal/ai"
 	"github.com/doimus/backend/internal/api"
 	"github.com/doimus/backend/internal/automation"
+	"github.com/doimus/backend/internal/backup"
 	"github.com/doimus/backend/internal/catalog"
 	"github.com/doimus/backend/internal/mcp"
 	"github.com/doimus/backend/internal/plugin"
@@ -303,6 +304,21 @@ func main() {
 	})
 	defer oauthRefresher.Stop()
 
+	// ── 7a2. Scheduled hub backups (core service) ─────────────────────────────
+	backupSvc := backup.NewService(backup.ServiceConfig{
+		Store:         store,
+		DBPath:        cfg.Storage.Path,
+		ConfigPath:    config.ConfigFilePath(),
+		Version:       api.Version,
+		InstallDir:    cfg.Plugins.InstallDir,
+		PluginDataDir: filepath.Join(config.DataDirectory(), "plugin-data"),
+		DataDir:       config.DataDirectory(),
+		HubTimezone:   hubTimezone,
+		Log:           log,
+	})
+	backupSvc.Start()
+	defer backupSvc.Stop()
+
 	// ── 7b. Weather service (reads config from encrypted store) ───────────────
 	// The hub broadcast is passed in so every successful poll pushes a
 	// device_updated event: the weather card appears and refreshes live
@@ -445,6 +461,7 @@ func main() {
 		oauthRefresher,
 		aiEngine,
 		mcpSvc,
+		backupSvc,
 	)
 
 	// ── 11. system_stats broadcast ─────────────────────────────────────────

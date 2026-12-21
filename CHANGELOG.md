@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-21
+
+### Added
+
+- Core-native scheduled backups: daily/weekly/monthly schedules at a local
+  time, safe or migration archives, optional passphrase encryption, streaming
+  uploads to S3-compatible storage or WebDAV, retention pruning, destination
+  testing, and last/next run status. Configuration and credentials stay
+  encrypted in `hub_config`, archives are staged in the hub data directory
+  (owner-only, outside plugin data), and no plugin permission or plugin API is
+  required. New endpoints under `/api/v1/system/backup/schedule`
+  (`GET`/`PUT`, `POST /run`, `POST /test`).
+
 ## [0.1.3] - 2026-12-21
 
 ### Added

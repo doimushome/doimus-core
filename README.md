@@ -289,6 +289,31 @@ and safety copy. Older v1 encrypted archives still require memory proportional
 to the encrypted archive; newly created encrypted archives use the streaming
 format.
 
+### Scheduled backups
+
+Scheduled backups run directly inside the hub core — no plugin and no
+plugin-side permission are involved. One schedule per hub supports daily,
+weekly or monthly backups at a local `HH:MM` time, in the hub/phone timezone.
+Archives can be safe (secrets left out, optionally encrypted with a passphrase)
+or migration (secrets included, passphrase required), and are streamed to
+**S3-compatible storage** or **WebDAV** with retention pruning of older
+`doimus-backup-*.doimus` files.
+
+Configuration, passphrase and destination credentials are stored encrypted in
+`hub_config`; API reads redact secrets behind the standard `__DOIMUS_KEEP__`
+sentinel. Archives are staged as owner-only temporary files in the hub data
+directory (outside `plugin-data`) and removed after upload/failure.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/system/backup/schedule` | Redacted schedule config + last/next run status |
+| `PUT /api/v1/system/backup/schedule` | Save schedule, mode, passphrase and destination |
+| `POST /api/v1/system/backup/schedule/run` | Start a manual backup now |
+| `POST /api/v1/system/backup/schedule/test` | Test the saved destination |
+
+A missed slot runs once when the hub starts again; uploads retry twice at
+15-minute intervals. Google Drive/Dropbox are not part of this pass.
+
 ---
 
 ## Versioning
@@ -298,14 +323,14 @@ Doimus uses **`MAJOR.MINOR.PATCH`** for tagged releases and
 
 | Source | Example | When |
 |---|---|---|
-| Git tag (`v0.1.3`) | `0.1.3` | Tagged release |
-| Untagged commit | `0.1.3-dev+abc1234` | Push to `main` / local dev |
+| Git tag (`v0.1.4`) | `0.1.4` | Tagged release |
+| Untagged commit | `0.1.4-dev+abc1234` | Push to `main` / local dev |
 | Local dev (no ldflags) | `0.0.0-dev` | `go run` or bare `go build` |
 
 Injected at build time via Go `ldflags`:
 
 ```bash
-go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.3" ./cmd/doimus
+go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.4" ./cmd/doimus
 ```
 
 ---
