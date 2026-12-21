@@ -75,6 +75,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 # ── Stage 5: prod ──────────────────────────────────────────────────
 FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS prod
+LABEL org.opencontainers.image.source="https://github.com/doimushome/doimus-core"
 ENV DOIMUS_ENV=production
 
 # Not inherited from the base stage — this one is FROM debian, not FROM base.
