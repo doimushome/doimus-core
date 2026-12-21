@@ -287,18 +287,19 @@ format.
 
 ## Versioning
 
-Doimus uses **`MAJOR.MINOR.PATCH+build.<short-sha>`**.
+Doimus uses **`MAJOR.MINOR.PATCH`** for tagged releases and
+**`MAJOR.MINOR.PATCH-dev+<short-sha>`** for untagged builds.
 
 | Source | Example | When |
 |---|---|---|
-| Git tag | `1.2.3+build.a1b2c3d` | Tagged release |
-| Untagged commit | `0.0.0+build.a1b2c3d` | Push to `main` / local dev |
+| Git tag (`v0.1.0`) | `0.1.0` | Tagged release |
+| Untagged commit | `0.1.0-dev+abc1234` | Push to `main` / local dev |
 | Local dev (no ldflags) | `0.0.0-dev` | `go run` or bare `go build` |
 
 Injected at build time via Go `ldflags`:
 
 ```bash
-go build -ldflags="-X github.com/doimus/backend/internal/api.Version=1.0.0+build.abc1234" ./cmd/doimus
+go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.0" ./cmd/doimus
 ```
 
 ---

@@ -31,7 +31,8 @@ jobs:
           if [ -n "$TAG" ]; then
             FULL="${TAG#v}"
           else
-            LATEST_TAG=$(git describe --tags --match 'v*.*.*' --abbrev=0 2>/dev/null || echo "v0.0.0")
+            LATEST_TAG=$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)
+            if [ -z "$LATEST_TAG" ]; then LATEST_TAG="v0.0.0"; fi
             FULL="${LATEST_TAG#v}-dev+$SHORT_SHA"
           fi
           echo "full=$FULL" >> $GITHUB_OUTPUT
