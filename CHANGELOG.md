@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+
+- Freshly flashed boards now start the hub reliably. The CI image build bakes
+  the arm64 hub container into the disk image (`dist/doimus-core.tar`, required
+  by both the Makefile and `image-builder/build.sh`), and
+  `doimus-docker.service` waits (bounded, 60 s) for NTP synchronization before
+  running `docker compose up -d` — the board has no RTC and boots with a stale
+  fake-hwclock timestamp, so the first ghcr pull raced NTP and failed TLS with
+  "certificate is not yet valid". `docker compose up` is retried up to 5 times,
+  `systemd-timesyncd` retries every 5 s once Wi-Fi is up, and the baked
+  fake-hwclock is seeded with the image build time.
+
 ## [0.1.0] - 2026-12-21
 
 First public release.
@@ -103,4 +117,5 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.1.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.1
 [0.1.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.0
