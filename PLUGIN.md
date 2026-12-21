@@ -91,8 +91,29 @@ node_modules/
 - `"doimus": { "type": "native" }` is a **convention marker**: the hub does not read
   this key, and there is only one (native) runtime — there is no auto-detection to
   switch to. Keep it for consistency with the registry and the other plugin repos.
-- The `doimus` block also carries `permissions` (§1.3.1), `host` (§1.3.2), `oauth`
-  and `setup` (first-run account linking). Those four **are** read.
+- The `doimus` block also carries `permissions` (§1.3.1), `host` (§1.3.2), `oauth`,
+  `setup` (first-run account linking) and `web` (a plugin-hosted web UI). Those are
+  read by the hub.
+- **`web`** declares a plugin web server the hub proxies on its own port:
+
+  ```json
+  "doimus": {
+    "type": "native",
+    "web": { "port": 8790, "port_field": "port" }
+  }
+  ```
+
+  The hub serves the UI at `http://<hub>:8765/web/<package>/` (WebSocket upgrades at
+  `/web/<package>/ws`) and forwards to `127.0.0.1:<port>` inside the hub host. The
+  plugin should listen on `127.0.0.1`. No host port mapping is required, so install and
+  proxy exposure are automatic on every deployment (including Docker bridge networks and
+  TLS reverse proxies). `port` is the default; when `port_field` names a config field,
+  the hub uses the current plugin config value instead, so changing the port in plugin
+  settings is followed automatically after the plugin restarts. The route is public;
+  the plugin authenticates its own UI. Forwarded requests include `X-Forwarded-Prefix:
+  /web/<package>` (use it for cookie `Path` and base-path handling), `X-Forwarded-Host`
+  and `X-Forwarded-Proto`; the original `Host` and `Origin` are preserved for
+  same-origin checks.
 - Naming: use unscoped `doimus-<name>`. The hub uses the package name as the install
   directory, so a scoped name like `@doimus/ring` works for npm but is **not** a valid
   registry `id` — the registry requires `^[a-z0-9][a-z0-9-]*$`.

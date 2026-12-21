@@ -35,8 +35,10 @@ var packageNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 // than reporting a server fault. Note packageNameRe rejects a leading "@": a
 // package name is the directory the plugin is cloned into, never an npm scope.
 var (
-	ErrInvalidPackageName   = errors.New("invalid plugin name")
-	ErrInvalidRepositoryURL = errors.New("invalid repository URL")
+	ErrInvalidPackageName     = errors.New("invalid plugin name")
+	ErrInvalidRepositoryURL   = errors.New("invalid repository URL")
+	ErrPluginWebNotConfigured = errors.New("plugin does not declare a web UI")
+	ErrPluginWebUnavailable   = errors.New("plugin web UI is not running")
 )
 
 func validatePackageName(name string) error {
@@ -80,8 +82,16 @@ type pluginPackage struct {
 		// TestAction names the plugin action that verifies the current config —
 		// e.g. "testConfig" — and is what the app's "Test connection" button
 		// calls through the hub. Empty means the plugin offers no test.
-		TestAction string `json:"test_action"`
+		TestAction string         `json:"test_action"`
+		Web        *PluginWebSpec `json:"web"`
 	} `json:"doimus"`
+}
+
+// PluginWebSpec declares a plugin-hosted web UI that the hub proxies on its own
+// port under /web/<package>/ — no extra published port is needed.
+type PluginWebSpec struct {
+	Port      int    `json:"port"`
+	PortField string `json:"port_field,omitempty"`
 }
 
 // PluginSetup declares a plugin's setup flow. A plugin that declares one gets
@@ -185,6 +195,61 @@ func (m *Manager) readPackageJSON(packageName string) (*pluginPackage, error) {
 	}
 	m.pkgJSONCache.Store(packageName, packageJSONCacheEntry{key: key, pkg: &pkg})
 	return &pkg, nil
+}
+
+// WebTarget resolves the loopback port a running plugin's declared web UI
+// listens on. The port comes from the manifest unless the plugin config
+// overrides it through doimus.web.port_field.
+func (m *Manager) WebTarget(packageName string) (int, error) {
+	pkg, err := m.readPackageJSON(packageName)
+	if err != nil {
+		return 0, ErrInvalidPackageName
+	}
+	if pkg == nil || pkg.Doimus == nil || pkg.Doimus.Web == nil || pkg.Doimus.Web.Port < 1 || pkg.Doimus.Web.Port > 65535 {
+		return 0, ErrPluginWebNotConfigured
+	}
+	port := pkg.Doimus.Web.Port
+	field := pkg.Doimus.Web.PortField
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var p *Plugin
+	for _, candidate := range m.plugins {
+		if candidate.PackageName == packageName {
+			p = candidate
+			break
+		}
+	}
+	if p == nil {
+		return 0, ErrPluginWebNotConfigured
+	}
+	if field != "" && p.Config != nil {
+		if n, ok := webPortNumber(p.Config[field]); ok && n >= 1 && n <= 65535 {
+			port = n
+		}
+	}
+	if !p.Enabled || p.Status != "running" {
+		return 0, ErrPluginWebUnavailable
+	}
+	return port, nil
+}
+
+func webPortNumber(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), v == float64(int(v))
+	case json.Number:
+		n, err := v.Int64()
+		return int(n), err == nil
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		return n, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // readPluginPermissions reads the permissions array from a plugin's

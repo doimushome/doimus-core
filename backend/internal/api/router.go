@@ -339,6 +339,10 @@ func SetupRoutes(
 	app.Get("/api/v1/auth/setup/:token/qr.png", setupQRHandler(setupTokenStore, mgr, log))
 	app.Post("/api/v1/auth/setup/:token/action", setupActionHandler(setupTokenStore, mgr, log))
 
+	// Plugin-hosted web UIs, proxied on the hub's own port. The plugin's own
+	// page/session cookie handles authentication; no extra port is published.
+	registerPluginWebRoutes(app, mgr, log)
+
 	// Public media endpoints — accept JWT via Authorization header OR token query parameter
 	// because image loads from Coil (mobile) can't set custom headers.
 	// These MUST be registered BEFORE the v1 group because Fiber's Group() creates a prefix
