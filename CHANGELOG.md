@@ -7,6 +7,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
+### Fixed
+
+- Backups now include the sources of local (dev) plugins. A local install links
+  each plugin's top-level entries (`src/`, `lib/`, …) to the host repo, and the
+  archive walker emitted an empty directory entry for those symlinked
+  directories instead of descending into them. Restoring such an archive lost
+  every file under them, leaving plugins failing at load with
+  `Cannot find module`.
+- Restoring a migration backup no longer replaces the restoring hub's
+  `jwt_secret` and `pin_hash`. Only the archive's `server.secret` is adopted
+  (required to decrypt the restored database), so the phone that issued the
+  restore stays signed in and `pairing-pin.txt` on disk still matches the
+  stored hash. Previously the PIN was silently replaced by the source hub's
+  hash while the file kept showing the old code, locking the app out.
+- A plugin that fails to start now reports the runner's actual error (e.g. the
+  missing module) in its status and health issue instead of only
+  "plugin failed to start".
+- Plugin config responses now also redact credential-named fields the schema
+  does not declare (legacy keys left behind after a plugin's config rework),
+  and redaction still applies when no schema is available. Safe backups now
+  also blank the legacy plaintext `server.pin` field.
+- Plugin directories with no registered plugin row (e.g. carried over by a
+  restore) are removed at startup, so they no longer linger in the install dir
+  and every subsequent backup.
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed
@@ -117,5 +144,6 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.1.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.2
 [0.1.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.1
 [0.1.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.0

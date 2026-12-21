@@ -96,6 +96,10 @@ type Sandbox struct {
 	pendingCommands map[string]chan commandResult
 	// readyCh receives the runner's "started" reply (true = loaded).
 	readyCh chan bool
+	// lastStartError is the runner's most recent error message, surfaced by
+	// WaitStarted so a plugin that fails to load reports why (e.g. a missing
+	// module) instead of only "plugin failed to start". Guarded by mu.
+	lastStartError string
 }
 
 // commandResult is a plugin's acknowledgement of one forwarded command.
@@ -344,6 +348,15 @@ func (s *Sandbox) WaitStarted(timeout time.Duration) error {
 	select {
 	case ok := <-s.readyCh:
 		if !ok {
+			s.mu.Lock()
+			detail := s.lastStartError
+			s.mu.Unlock()
+			if detail != "" {
+				if r := []rune(detail); len(r) > 300 {
+					detail = string(r[:300]) + "…"
+				}
+				return fmt.Errorf("plugin failed to start: %s", detail)
+			}
 			return fmt.Errorf("plugin failed to start")
 		}
 		return nil
@@ -588,6 +601,9 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 		s.resolveAction(msg.ActionID, ok, msg.Result, msg.Error)
 
 	case "error":
+		s.mu.Lock()
+		s.lastStartError = msg.Message
+		s.mu.Unlock()
 		message, emit := s.shouldEmitLog("error|"+msg.Message, msg.Message)
 		if !emit {
 			return

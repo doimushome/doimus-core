@@ -372,6 +372,59 @@ func TestRestartRunningRemovesPluginWithMissingDir(t *testing.T) {
 	}
 }
 
+// A plugin directory no row owns (a restore copies the source hub's whole
+// plugins dir) is never run, so the boot sweep removes it; registered plugin
+// dirs and non-plugin dirs are left alone.
+func TestRestartRunningPrunesOrphanPluginDirs(t *testing.T) {
+	installDir := t.TempDir()
+	m := testManagerWithInstallDir(t, installDir)
+
+	writePluginPkg := func(dir, name string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw := `{"name":"` + name + `","version":"0.1.0","doimus":{"type":"native"}}`
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	registered := filepath.Join(installDir, "doimus-kept")
+	orphan := filepath.Join(installDir, "doimus-orphan")
+	notAPlugin := filepath.Join(installDir, "not-a-plugin")
+	writePluginPkg(registered, "doimus-kept")
+	writePluginPkg(orphan, "doimus-orphan")
+	if err := os.MkdirAll(notAPlugin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(notAPlugin, "readme.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const id = "test-kept"
+	m.plugins[id] = &Plugin{
+		ID:          id,
+		PackageName: "doimus-kept",
+		DisplayName: "Kept",
+		Status:      "stopped",
+		Enabled:     false,
+		Config:      map[string]any{},
+	}
+
+	m.RestartRunning()
+
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan plugin dir should be removed, stat err = %v", err)
+	}
+	if _, err := os.Stat(registered); err != nil {
+		t.Fatalf("registered plugin dir must be kept: %v", err)
+	}
+	if _, err := os.Stat(notAPlugin); err != nil {
+		t.Fatalf("non-plugin dir must be left alone: %v", err)
+	}
+}
+
 func TestStartPlugin_NilPlugin(t *testing.T) {
 	m := &Manager{
 		log: slog.New(slog.DiscardHandler),

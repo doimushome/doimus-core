@@ -361,6 +361,51 @@ func TestRedactSecretsCoversNestedAndArrayFields(t *testing.T) {
 	}
 }
 
+// A credential the schema no longer declares (a legacy key left behind after a
+// plugin moved to a sign-in flow) must still be redacted on the way out, and
+// restored when the client echoes the sentinel back.
+func TestRedactSecretsCoversUndeclaredLegacyKeys(t *testing.T) {
+	schema := mustParse(t, flatSchema)
+	config := map[string]any{
+		"bridgeIp": "192.168.1.10",
+		"email":    "me@example.com",
+		"password": "hunter2",
+		"nested":   map[string]any{"accessToken": "tok", "count": 2},
+		"tokens":   []any{"a", "b"},
+	}
+
+	redacted := schema.RedactSecrets(config)
+	if redacted["password"] != SecretSentinel {
+		t.Errorf("undeclared password should be redacted, got %v", redacted["password"])
+	}
+	if redacted["nested"].(map[string]any)["accessToken"] != SecretSentinel {
+		t.Errorf("undeclared accessToken should be redacted, got %v", redacted["nested"])
+	}
+	if redacted["tokens"] != SecretSentinel {
+		t.Errorf("undeclared tokens array should be redacted, got %v", redacted["tokens"])
+	}
+	if redacted["email"] != "me@example.com" || redacted["bridgeIp"] != "192.168.1.10" {
+		t.Errorf("non-secret values must survive: %v", redacted)
+	}
+	if config["password"] != "hunter2" {
+		t.Error("RedactSecrets mutated the live config")
+	}
+
+	restored := RestoreConfigSecrets(config, redacted)
+	if restored["password"] != "hunter2" {
+		t.Errorf("echoed sentinel must restore the stored password, got %v", restored["password"])
+	}
+	if restored["nested"].(map[string]any)["accessToken"] != "tok" {
+		t.Errorf("echoed sentinel must restore nested token, got %v", restored["nested"])
+	}
+
+	// Without a schema the key-name fallback still redacts credentials.
+	var nilSchema *ConfigSchema
+	if got := nilSchema.RedactSecrets(config)["password"]; got != SecretSentinel {
+		t.Errorf("nil schema should still redact password, got %v", got)
+	}
+}
+
 func TestRestoreConfigSecretsKeepsStoredValue(t *testing.T) {
 	stored := map[string]any{
 		"hubs": map[string]any{"email": "me@example.com", "password": "hunter2"},

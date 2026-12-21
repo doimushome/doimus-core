@@ -65,6 +65,18 @@ func TestWaitStarted(t *testing.T) {
 		t.Fatal("load failure should fail WaitStarted")
 	}
 
+	// A load failure reports the runner's own error (the reason), not just the
+	// generic "failed to start".
+	s, _ = newFixture()
+	s.cfg.OnLog = func(string, string) {}
+	go func() {
+		s.handleMessage(incomingMessage{Type: "error", Message: `Failed to load plugin doimus-example: Error: Cannot find module './lib/x'`})
+		s.handleMessage(incomingMessage{Type: "started", OK: &failed})
+	}()
+	if err := s.WaitStarted(time.Second); err == nil || !strings.Contains(err.Error(), "Cannot find module") {
+		t.Fatalf("load failure should include the runner's error: got %v", err)
+	}
+
 	s, h := newFixture()
 	close(h.exited)
 	if err := s.WaitStarted(time.Second); err == nil || !strings.Contains(err.Error(), "exited") {

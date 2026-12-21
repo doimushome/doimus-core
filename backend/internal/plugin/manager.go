@@ -1400,6 +1400,12 @@ func (m *Manager) RestartRunning() {
 		}
 	}
 
+	// Sweep install-dir directories no plugin row owns. A restore carries the
+	// source hub's whole plugins directory, and an older removal could leave a
+	// directory behind; an orphan is never run and only bloats the directory
+	// (and every backup).
+	m.pruneOrphanPluginDirs()
+
 	for _, p := range toStart {
 		if err := m.startPlugin(p); err != nil {
 			m.log.Error("failed to restart plugin", "id", p.ID, "error", err)
@@ -1419,6 +1425,46 @@ func (m *Manager) RestartRunning() {
 	time.AfterFunc(staleSweepDelay, func() {
 		m.cleanupDevices(time.Now().Add(-staleSweepGrace))
 	})
+}
+
+// pruneOrphanPluginDirs removes install-dir entries that no registered plugin
+// owns. Only directories that look like a Doimus plugin (a package.json with a
+// doimus block) are swept, so a misconfigured install dir cannot take unrelated
+// directories with it.
+func (m *Manager) pruneOrphanPluginDirs() {
+	entries, err := os.ReadDir(m.installDir)
+	if err != nil {
+		// Guard on the install dir being readable: a volume that failed to mount
+		// must not read as "every directory is an orphan".
+		m.log.Warn("skipping orphan plugin sweep: install dir unreadable",
+			"dir", m.installDir, "error", err)
+		return
+	}
+	m.mu.RLock()
+	known := make(map[string]bool, len(m.plugins))
+	for _, p := range m.plugins {
+		known[p.PackageName] = true
+	}
+	m.mu.RUnlock()
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if known[name] || strings.HasPrefix(name, ".") {
+			continue
+		}
+		dir := filepath.Join(m.installDir, name)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := readLocalPluginManifest(dir); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			m.log.Warn("failed to remove orphan plugin directory", "dir", dir, "error", err)
+			continue
+		}
+		m.log.Warn("removed orphan plugin directory not registered in the database", "dir", dir)
+	}
 }
 
 // staleSweepDelay is how long after boot the stale-device sweep runs. It has

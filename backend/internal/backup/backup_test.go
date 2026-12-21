@@ -22,12 +22,12 @@ import (
 // A safe archive must not carry the JWT signing key; restore must inherit the
 // live hub's jwt_secret alongside its encryption secret and PIN hash.
 func TestMergeConfig_JWTSecretRedactedAndInherited(t *testing.T) {
-	raw := []byte("server:\n  port: 8765\n  secret: s-secret\n  jwt_secret: s-jwt\n  pin_hash: h\n")
+	raw := []byte("server:\n  port: 8765\n  secret: s-secret\n  jwt_secret: s-jwt\n  pin_hash: h\n  pin: legacy-pin\n")
 	safe, err := mergeConfig(raw, nil, redactSecrets)
 	if err != nil {
 		t.Fatalf("redactSecrets: %v", err)
 	}
-	if bytes.Contains(safe, []byte("s-jwt")) || bytes.Contains(safe, []byte("s-secret")) {
+	if bytes.Contains(safe, []byte("s-jwt")) || bytes.Contains(safe, []byte("s-secret")) || bytes.Contains(safe, []byte("legacy-pin")) {
 		t.Fatalf("safe archive leaked a server secret:\n%s", safe)
 	}
 	var doc map[string]any
@@ -476,13 +476,13 @@ func TestRestoreReplacesSymlinkedPluginDir(t *testing.T) {
 	}
 }
 
-func TestMigrationRoundTripAdoptsSecret(t *testing.T) {
+func TestMigrationRoundTripAdoptsEncryptionSecretKeepsSession(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "doimus.db")
 	cfgPath := filepath.Join(dir, "config.yaml")
 
-	// Live hub state (new hub) with a different secret.
-	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8765\n  secret: new-secret\n  pin_hash: new-hash\ntimezone: Europe/Rome\n"), 0o600); err != nil {
+	// Live hub state (the hub receiving the restore) with its own secrets.
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8765\n  secret: new-secret\n  jwt_secret: new-jwt\n  pin_hash: new-hash\ntimezone: Europe/Rome\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(dbPath, []byte("OLDDB"), 0o600); err != nil {
@@ -491,7 +491,7 @@ func TestMigrationRoundTripAdoptsSecret(t *testing.T) {
 
 	srcDir := t.TempDir()
 	srcCfg := filepath.Join(srcDir, "config.yaml")
-	if err := os.WriteFile(srcCfg, []byte("server:\n  port: 8765\n  secret: old-secret\n  pin_hash: old-hash\ntimezone: UTC\n"), 0o600); err != nil {
+	if err := os.WriteFile(srcCfg, []byte("server:\n  port: 8765\n  secret: old-secret\n  jwt_secret: old-jwt\n  pin_hash: old-hash\ntimezone: UTC\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -526,11 +526,19 @@ func TestMigrationRoundTripAdoptsSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := m["server"].(map[string]any)
+	// The encryption secret must come from the archive so the restored
+	// database's encrypted columns stay decryptable.
 	if server["secret"] != "old-secret" {
 		t.Fatalf("secret not adopted: %v", server["secret"])
 	}
-	if server["pin_hash"] != "old-hash" {
-		t.Fatalf("pin_hash not adopted: %v", server["pin_hash"])
+	// The restoring hub's own session credentials must survive: replacing
+	// the signing key logs out the phone that issued the restore, and replacing
+	// the PIN hash leaves pairing-pin.txt on disk mismatched.
+	if server["jwt_secret"] != "new-jwt" {
+		t.Fatalf("live jwt_secret not kept: %v", server["jwt_secret"])
+	}
+	if server["pin_hash"] != "new-hash" {
+		t.Fatalf("live pin_hash not kept: %v", server["pin_hash"])
 	}
 	if m["timezone"] != "UTC" {
 		t.Fatalf("archived config not applied: %v", m["timezone"])
@@ -749,5 +757,84 @@ func TestPluginDataOnlyInMigrationArchive(t *testing.T) {
 	}
 	if di.Mode().Perm()&0o770 != 0o770 || di.Mode()&os.ModeSetgid == 0 {
 		t.Errorf("restored dir mode = %v; want setgid group rwx", di.Mode())
+	}
+}
+
+// A local (dev) install builds each plugin directory with every top-level
+// entry except the manifests symlinked to the host repo. The archive must
+// follow symlinked directories and include the files beneath them, not write
+// an empty directory entry and drop the subtree.
+func TestWriteFollowsSymlinkedPluginDirs(t *testing.T) {
+	repoDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoDir, "src", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "src", "index.js"), []byte("entry\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "src", "nested", "helper.js"), []byte("helper\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A self-referential symlink inside the linked directory must not loop.
+	if err := os.Symlink(filepath.Join(repoDir, "src"), filepath.Join(repoDir, "src", "loop")); err != nil {
+		t.Fatal(err)
+	}
+
+	installDir := filepath.Join(t.TempDir(), "plugins")
+	pkgDir := filepath.Join(installDir, "doimus-example")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"main":"src/index.js"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repoDir, "src"), filepath.Join(pkgDir, "src")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repoDir, "src", "index.js"), filepath.Join(pkgDir, "top.js")); err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := t.TempDir()
+	cfg := filepath.Join(srcDir, "config.yaml")
+	if err := os.WriteFile(cfg, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := Write(&buf, filepath.Join(srcDir, "doimus.db"), cfg, "1.0.0",
+		func(dst string) error { return os.WriteFile(dst, []byte("DB"), 0o600) },
+		"safe", "", installDir, ""); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	found := map[string]bool{}
+	gz, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			found[hdr.Name] = true
+		}
+	}
+	for _, name := range []string{
+		"plugins/doimus-example/package.json",
+		"plugins/doimus-example/top.js",
+		"plugins/doimus-example/src/index.js",
+		"plugins/doimus-example/src/nested/helper.js",
+	} {
+		if !found[name] {
+			t.Errorf("archive missing %s", name)
+		}
 	}
 }

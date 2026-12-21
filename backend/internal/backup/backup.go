@@ -927,10 +927,13 @@ const (
 	// migration archive carries the hub's encryption key, so its own secrets
 	// have to stay as they are.
 	keepSecrets
-	// inheritSecrets copies the live hub's server.secret and server.pin_hash
-	// into the config: restoring must not invalidate paired phones or change
-	// the pairing PIN. A config that already carries a secret of its own is
-	// left alone — that is a migration archive.
+	// inheritSecrets makes a restored hub keep its own session credentials.
+	// For a safe archive it copies the live server.secret, jwt_secret and
+	// pin_hash: restoring must not invalidate paired phones or change the
+	// pairing PIN. For a migration archive it keeps the archive's server.secret
+	// (the key the restored database's encrypted columns need) but still keeps
+	// the live jwt_secret and pin_hash, so the phone that issued the restore
+	// stays signed in and the PIN on disk still matches the hash.
 	inheritSecrets
 )
 
@@ -961,6 +964,9 @@ func mergeConfig(raw []byte, live map[string]any, mode secretMode) ([]byte, erro
 		server["secret"] = ""
 		server["jwt_secret"] = ""
 		server["pin_hash"] = ""
+		// Legacy plaintext PIN field (cleared on load by current configs but
+		// still a credential if an older config.yaml carries it).
+		server["pin"] = ""
 		return yaml.Marshal(doc)
 
 	case inheritSecrets:
@@ -968,11 +974,25 @@ func mergeConfig(raw []byte, live map[string]any, mode secretMode) ([]byte, erro
 			server = map[string]any{}
 			doc["server"] = server
 		}
+		liveServer, _ := live["server"].(map[string]any)
 		if secret, _ := server["secret"].(string); secret != "" {
-			// Migration archive: adopt the secret it carries.
+			// Migration archive: keep its encryption secret so the restored
+			// database's encrypted columns stay decryptable. The archive's
+			// jwt_secret and pin_hash are not needed for that, so keep THIS
+			// hub's when it has them: a replaced jwt_secret would log out the
+			// phone that issued the restore, and a replaced pin_hash would stop
+			// the pairing-pin.txt on disk from matching (the archive carries
+			// only the hash, not the plaintext PIN file).
+			if liveServer != nil {
+				if v, ok := liveServer["jwt_secret"]; ok && v != "" {
+					server["jwt_secret"] = v
+				}
+				if v, ok := liveServer["pin_hash"]; ok && v != "" {
+					server["pin_hash"] = v
+				}
+			}
 			return yaml.Marshal(doc)
 		}
-		liveServer, _ := live["server"].(map[string]any)
 		if liveServer == nil {
 			// No live secrets: keep the archived (secret-free) config as-is.
 			return yaml.Marshal(doc)
@@ -1105,7 +1125,10 @@ func archivePluginDataDir(tw *tar.Writer, root string) error {
 // plugin subdirectory into the archive under plugins/<package>/….  .git and
 // .github directories are skipped because they are large and not needed for a
 // functional restore. Symlinks are followed so their real content is archived
-// rather than the bare link targets.
+// rather than the bare link targets — including symlinked directories: a local
+// (dev) install builds each plugin dir with every top-level entry symlinked to
+// the host repo (src/, lib/, …), and a walk that does not descend into those
+// links drops every file beneath them from the archive.
 func archivePluginDirs(tw *tar.Writer, installDir string) error {
 	entries, err := os.ReadDir(installDir)
 	if err != nil {
@@ -1115,82 +1138,112 @@ func archivePluginDirs(tw *tar.Writer, installDir string) error {
 		return err
 	}
 	for _, entry := range entries {
-		// Follow top-level symlinks (dev installs symlink plugin repos into the
-		// plugins dir) so their real content is archived too.
-		isDir := entry.IsDir()
-		if entry.Type()&os.ModeSymlink != 0 {
-			if stat, err := os.Stat(filepath.Join(installDir, entry.Name())); err == nil && stat.IsDir() {
-				isDir = true
-			}
-		}
-		if !isDir || strings.HasPrefix(entry.Name(), ".") {
+		if strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		pkgDir := filepath.Join(installDir, entry.Name())
-		// Resolve symlinks (dev installs symlink plugin repos) so Walk descends.
-		walkRoot := pkgDir
-		if resolved, err := filepath.EvalSymlinks(pkgDir); err == nil {
-			walkRoot = resolved
+		// Follow top-level symlinks (dev installs symlink plugin repos into the
+		// plugins dir) so their real content is archived too.
+		info, err := os.Stat(pkgDir)
+		if err != nil || !info.IsDir() {
+			continue
 		}
-		relPrefix := filepath.Join("plugins", entry.Name())
-		err = filepath.Walk(walkRoot, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			name := info.Name()
-			// Skip .git and .github directories entirely — large and unused on restore.
-			if info.IsDir() && (name == ".git" || name == ".github") {
-				return filepath.SkipDir
-			}
-			rel, err := filepath.Rel(walkRoot, path)
-			if err != nil {
-				return err
-			}
-			tarName := filepath.ToSlash(filepath.Join(relPrefix, rel))
+		relPrefix := path.Join("plugins", entry.Name())
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     relPrefix + "/",
+			Typeflag: tar.TypeDir,
+			Mode:     0o755,
+			ModTime:  info.ModTime(),
+		}); err != nil {
+			return err
+		}
+		ancestors := map[string]bool{}
+		if resolved, err := filepath.EvalSymlinks(pkgDir); err == nil {
+			ancestors[resolved] = true
+		}
+		if err := archivePluginTree(tw, relPrefix, pkgDir, ancestors); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-			// Walk's FileInfo comes from Lstat, which reports IsDir=false for
-			// symlinks and reports the link target's length as Size rather than
-			// the real file's size. Follow symlinks so we archive their actual
-			// content with a correct header size.
-			resolved := info
-			isDir := info.IsDir()
-			if !isDir && info.Mode()&os.ModeSymlink != 0 {
-				if stat, err := os.Stat(path); err == nil {
-					resolved = stat
-					isDir = stat.IsDir()
-				}
-			}
+// archivePluginTree writes the contents of realDir under tarPrefix, following
+// symlinked files and directories to their targets. resolvedAncestors holds the
+// real paths already on the current recursion path so a symlink loop cannot
+// recurse forever.
+func archivePluginTree(tw *tar.Writer, tarPrefix, realDir string, resolvedAncestors map[string]bool) error {
+	entries, err := os.ReadDir(realDir)
+	if err != nil {
+		// Unreadable directory: skip it rather than failing the whole backup.
+		fmt.Fprintf(os.Stderr, "backup: skipping unreadable plugin directory: %s (%v)\n", realDir, err)
+		return nil
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		// Skip .git and .github directories entirely — large and unused on restore.
+		if name == ".git" || name == ".github" {
+			continue
+		}
+		realPath := filepath.Join(realDir, name)
+		// Stat (not Lstat) follows symlinks so linked files and directories are
+		// archived with their real content.
+		info, err := os.Stat(realPath)
+		if err != nil {
+			// Broken symlink or permission-denied — skip only this entry.
+			fmt.Fprintf(os.Stderr, "backup: skipping unreadable plugin file: %s (%v)\n", realPath, err)
+			continue
+		}
+		tarName := path.Join(tarPrefix, name)
 
-			if isDir {
-				hdr := &tar.Header{
-					Name:     tarName + "/",
-					Typeflag: tar.TypeDir,
-					Mode:     0o755,
-					ModTime:  resolved.ModTime(),
-				}
-				return tw.WriteHeader(hdr)
-			}
-			f, err := os.Open(path)
+		if info.IsDir() {
+			resolved, err := filepath.EvalSymlinks(realPath)
 			if err != nil {
-				// Broken symlink or permission-denied — skip only this entry.
-				fmt.Fprintf(os.Stderr, "backup: skipping unreadable plugin file: %s (%v)\n", path, err)
-				return nil
+				continue
 			}
-			defer f.Close()
-			hdr, err := tar.FileInfoHeader(resolved, "")
-			if err != nil {
-				return err
+			if resolvedAncestors[resolved] {
+				continue // symlink loop — already on this path.
 			}
-			hdr.Name = tarName
-			hdr.Mode = 0o644
+			hdr := &tar.Header{
+				Name:     tarName + "/",
+				Typeflag: tar.TypeDir,
+				Mode:     0o755,
+				ModTime:  info.ModTime(),
+			}
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
 			}
-			_, err = io.Copy(tw, f)
-			return err
-		})
+			resolvedAncestors[resolved] = true
+			walkErr := archivePluginTree(tw, tarName, realPath, resolvedAncestors)
+			delete(resolvedAncestors, resolved)
+			if walkErr != nil {
+				return walkErr
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		f, err := os.Open(realPath)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "backup: skipping unreadable plugin file: %s (%v)\n", realPath, err)
+			continue
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			_ = f.Close()
 			return err
+		}
+		hdr.Name = tarName
+		hdr.Mode = 0o644
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = f.Close()
+			return err
+		}
+		_, copyErr := io.Copy(tw, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return copyErr
 		}
 	}
 	return nil

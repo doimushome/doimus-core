@@ -1,6 +1,10 @@
 package registry
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
 
 // SecretSentinel is the placeholder the hub substitutes for a secret value
 // (a field the schema declares with `format: "password"` or `type: "secret"`)
@@ -17,24 +21,29 @@ func IsSecretSentinel(value any) bool {
 	return ok && s == SecretSentinel
 }
 
+// secretKeyPattern matches leaf key names that conventionally hold a
+// credential. It is only a fallback for keys the schema does not declare: a
+// plugin whose schema dropped a secret field (e.g. after moving to a sign-in
+// flow) can still carry the old value in its stored config, and that value must
+// not leave the hub in cleartext.
+var secretKeyPattern = regexp.MustCompile(`(?i)(passwords?|passphrases?|secrets?|tokens?|api[-_]?keys?|access[-_]?keys?|private[-_]?keys?|user[-_]?codes?|credentials?|pin)$`)
+
 // RedactSecrets returns a copy of a config with every secret field replaced by
 // SecretSentinel. The input map is never mutated.
 func (s *ConfigSchema) RedactSecrets(config map[string]any) map[string]any {
 	if config == nil {
 		return nil
 	}
-	if s == nil {
-		// Without a schema we cannot tell secrets from ordinary settings; return
-		// the config untouched rather than pretend it is safe.
-		return copyMap(config)
-	}
+	// Even without a schema (or for keys the schema does not declare), the
+	// key-name fallback in redactValue still redacts credential-shaped values.
 	redacted, _ := s.redactValue("", config).(map[string]any)
 	return redacted
 }
 
 func (s *ConfigSchema) redactValue(path string, value any) any {
 	if path != "" {
-		if field := s.Field(path); field != nil && field.Secret() {
+		field := s.Field(path)
+		if (field != nil && field.Secret()) || (field == nil && secretLeafKey(path)) {
 			return SecretSentinel
 		}
 	}
@@ -53,6 +62,16 @@ func (s *ConfigSchema) redactValue(path string, value any) any {
 		return out
 	}
 	return value
+}
+
+// secretLeafKey reports whether the final segment of a config path names a
+// credential (e.g. "password", "cameras[0].accessToken").
+func secretLeafKey(path string) bool {
+	leaf := path
+	if i := strings.LastIndexAny(leaf, ".["); i >= 0 {
+		leaf = leaf[i+1:]
+	}
+	return secretKeyPattern.MatchString(strings.TrimSuffix(leaf, "]"))
 }
 
 // RestoreConfigSecrets puts the stored value back wherever the submitted config
@@ -121,4 +140,3 @@ func joinPath(parent, key string) string {
 	}
 	return parent + "." + key
 }
-
