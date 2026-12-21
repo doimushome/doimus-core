@@ -3,6 +3,7 @@ module github.com/doimus/backend
 go 1.26.0
 
 require (
+	github.com/fasthttp/websocket v1.5.12
 	github.com/gofiber/adaptor/v2 v2.2.1
 	github.com/gofiber/fiber/v2 v2.52.16
 	github.com/gofiber/websocket/v2 v2.2.1
@@ -19,7 +20,6 @@ require (
 require (
 	github.com/andybalholm/brotli v1.2.1 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/fasthttp/websocket v1.5.12 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.18.7 // indirect
