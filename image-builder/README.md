@@ -39,10 +39,15 @@ Or step-by-step with Docker directly:
 
 ```bash
 make provision-binary
+# Export the arm64 hub image the board will run (required — see below)
+docker buildx build --platform linux/arm64 -t doimus-core:local \
+  --output type=docker,dest=dist/doimus-core.tar --target prod \
+  -f backend/Dockerfile .
 docker build -t doimus-image-builder image-builder/
 docker run --privileged \
   -v $(pwd)/dist:/builder/output \
   -v $(pwd)/dist/doimus-provision:/builder/binary/doimus-provision:ro \
+  -v $(pwd)/dist/doimus-core.tar:/builder/image/doimus-core.tar:ro \
   -v $(pwd)/docker-compose.prod.yml:/builder/files/docker-compose.yml:ro \
   --rm doimus-image-builder \
   --target rpi \
@@ -52,10 +57,13 @@ docker run --privileged \
 
 Output: `dist/doimus-<target>-iot-<date>.img.zst`
 
-The `-v .../docker-compose.prod.yml:/builder/files/docker-compose.yml:ro` mount is
-**required**: no compose file is baked into the builder image, so the hub stack in
-the disk image is exactly the `docker-compose.prod.yml` at the repo root. Order the
-`docker build` before it — otherwise the builder fails with
+Two host mounts are **required**: no compose file is baked into the builder
+image, so the hub stack in the disk image is exactly the `docker-compose.prod.yml`
+at the repo root, and `dist/doimus-core.tar` is the preloaded hub container
+(image tag `doimus-core:local`) that `doimus-docker.service` loads on first boot.
+The build fails early if either is missing — a board that has to pull the hub
+from GHCR can hit TLS/clock or rate-limit failures before it ever serves.
+Order the `docker build` before it — otherwise the builder fails with
 `FATAL: compose file not found`.
 
 ## Flash
@@ -71,6 +79,8 @@ See [Flashing](../README.md#flashing) in the root README.
 | doimus-provision service | `/usr/local/bin/doimus-provision` (WiFi AP provisioning) |
 | WiFi AP provisioning (systemd) | `doimus-provision.service` |
 | Doimus Hub (systemd) | `doimus-docker.service` |
+| Preloaded hub container | `/opt/doimus/doimus-core.tar` (loaded on first start, then removed) |
+| Time-sync gate | `/usr/local/bin/doimus-wait-timesync.sh` (waits for NTP before the hub starts) |
 | Docker Compose stack | `/opt/doimus/docker-compose.yml` |
 | Data directory | `/opt/doimus/data` (owned by uid 1000 — the hub container writes here) |
 | First-boot script | `/usr/lib/doimus/first-boot.sh` |
@@ -213,5 +223,7 @@ ext4fuse or a Linux VM. Or connect via SSH after boot and edit `/boot/armbian_fi
 5. Mobile app finds the "doimus" WiFi AP and connects to it
 6. User selects WiFi → provision saves the credentials and reboots (it never joins in-session: this radio does not associate AP→client reliably)
 7. Next boot: `doimus-wifi.sh` joins and verifies, writes the sentinel
-8. `doimus-docker.service` starts only after the WiFi service succeeds and a provision sentinel exists → loads Docker image from tarball (if present) → `docker compose up -d`
+8. `doimus-docker.service` waits (bounded) for NTP sync (no RTC: the clock
+   starts at fake-hwclock, so TLS would reject certs as "not yet valid"),
+   loads Docker image from tarball → `docker compose up -d` with retry
 9. Hub is now running — pair with PIN (retrieve via `make pi-pin`)

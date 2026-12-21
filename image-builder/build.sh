@@ -398,6 +398,10 @@ chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-provision"
 cp /builder/files/doimus-wifi.sh "$ROOTFS_MNT/usr/local/bin/doimus-wifi.sh"
 chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-wifi.sh"
 
+# Time-sync gate (runs before docker compose; the board has no RTC)
+cp /builder/files/doimus-wait-timesync.sh "$ROOTFS_MNT/usr/local/bin/doimus-wait-timesync.sh"
+chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-wait-timesync.sh"
+
 mkdir -p "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-provision.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-docker.service "$ROOTFS_MNT/etc/systemd/system/"
@@ -460,6 +464,19 @@ ln -sf /etc/systemd/system/doimus-ssh-sync.timer \
 ln -sf /etc/systemd/system/doimus-ssh-sync.service \
   "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-ssh-sync.service" 2>/dev/null || true
 
+# ── Time sync ────────────────────────────────────────────────────
+# The board has no RTC: it boots at the fake-hwclock timestamp and NTP can only
+# sync once WiFi is up. Make sure systemd-timesyncd is enabled and retries
+# quickly after the link appears, so doimus-wait-timesync.sh rarely has to wait.
+mkdir -p "$ROOTFS_MNT/etc/systemd/system/sysinit.target.wants" \
+  "$ROOTFS_MNT/etc/systemd/timesyncd.conf.d"
+ln -sf /usr/lib/systemd/system/systemd-timesyncd.service \
+  "$ROOTFS_MNT/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" 2>/dev/null || true
+printf '[Time]\nConnectionRetrySec=5\n' > "$ROOTFS_MNT/etc/systemd/timesyncd.conf.d/doimus.conf"
+# Seed fake-hwclock with the build time instead of the base image's timestamp,
+# so even before NTP syncs the clock is only as stale as the image itself.
+date -u '+%Y-%m-%d %H:%M:%S' > "$ROOTFS_MNT/etc/fake-hwclock.data" 2>/dev/null || true
+
 # Data directory (owned by uid 1000 — the hub container)
 mkdir -p "$ROOTFS_MNT/opt/doimus/data"
 chown 1000:1000 "$ROOTFS_MNT/opt/doimus/data" 2>/dev/null || true
@@ -469,11 +486,18 @@ mkdir -p "$ROOTFS_MNT/var/lib/doimus-provision"
 mkdir -p "$ROOTFS_MNT/opt/doimus"
 cp "$COMPOSE" "$ROOTFS_MNT/opt/doimus/docker-compose.yml"
 
-# Pre-load the Docker image so the board doesn't need registry access.
-if [ -f /builder/image/doimus-core.tar ]; then
-  cp /builder/image/doimus-core.tar "$ROOTFS_MNT/opt/doimus/doimus-core.tar"
-  echo "Docker image pre-loaded"
+# Pre-load the Docker image so the board doesn't need registry access on first
+# boot. Required: a board that must pull at boot races NTP (no RTC → stale
+# clock → TLS "certificate is not yet valid"), and anonymous ghcr pulls are
+# rate-limited anyway.
+if [ ! -f /builder/image/doimus-core.tar ]; then
+  echo "FATAL: /builder/image/doimus-core.tar is missing." >&2
+  echo "       Mount the arm64 hub image tarball (docker save doimus-core:local) at" >&2
+  echo "       /builder/image/doimus-core.tar — see image-builder/README.md." >&2
+  exit 1
 fi
+cp /builder/image/doimus-core.tar "$ROOTFS_MNT/opt/doimus/doimus-core.tar"
+echo "Docker image pre-loaded"
 
 # Hostname
 echo "doimus" > "$ROOTFS_MNT/etc/hostname"

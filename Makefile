@@ -246,11 +246,15 @@ image-builder:
 
 image-build: image-builder provision-binary
 	mkdir -p dist
+	@test -f dist/doimus-core.tar || { \
+		echo "FATAL: dist/doimus-core.tar missing — the image must carry the hub container."; \
+		echo "       Build it: docker buildx build --platform linux/arm64 -t doimus-core:local --output type=docker,dest=dist/doimus-core.tar --target prod -f backend/Dockerfile ."; \
+		exit 1; }
 	docker run --privileged \
-		-v $(PWD)/dist:/builder/output \
-		-v $(PWD)/dist/doimus-provision:/builder/binary/doimus-provision:ro \
-		-v $(PWD)/dist/doimus-core.tar:/builder/image/doimus-core.tar:ro \
-		-v $(PWD)/docker-compose.prod.yml:/builder/files/docker-compose.yml:ro \
+		-v $(CURDIR)/dist:/builder/output \
+		-v $(CURDIR)/dist/doimus-provision:/builder/binary/doimus-provision:ro \
+		-v $(CURDIR)/dist/doimus-core.tar:/builder/image/doimus-core.tar:ro \
+		-v $(CURDIR)/docker-compose.prod.yml:/builder/files/docker-compose.yml:ro \
 		$(if $(BASE_IMAGE),-v $(BASE_IMAGE):/builder/base.img:ro,) \
 		--rm doimus-image-builder \
 		--target $(IMAGE_TARGET) \

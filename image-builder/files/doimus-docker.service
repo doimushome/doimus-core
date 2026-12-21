@@ -23,7 +23,13 @@ ExecStartPre=/bin/sh -c 'if [ -f /opt/doimus/doimus-core.tar ]; then docker load
 # re-own bind mounts, so heal ownership on every start (also repairs cards
 # flashed before the image builder set it at build time).
 ExecStartPre=/bin/chown -R 1000:1000 /opt/doimus/data
-ExecStart=/usr/bin/docker compose -f /opt/doimus/docker-compose.yml up -d
+# The board has no RTC and boots at the image's fake-hwclock time; force NTP
+# sync (bounded) before compose can pull from ghcr, or TLS fails with
+# "certificate is not yet valid" on a freshly flashed board.
+ExecStartPre=/usr/local/bin/doimus-wait-timesync.sh
+# Retry compose so a transient network/registry failure (or a late clock sync)
+# recovers without rebooting.
+ExecStart=/bin/sh -c 'attempt=1; while [ "$attempt" -le 5 ]; do /usr/bin/docker compose -f /opt/doimus/docker-compose.yml up -d && exit 0; echo "$(date): docker compose up failed (attempt $attempt/5), retrying in 15s" >> /boot/doimus/docker.log; attempt=$((attempt + 1)); sleep 15; done; echo "$(date): docker compose up failed after 5 attempts" >> /boot/doimus/docker.log; exit 1'
 ExecStop=/usr/bin/docker compose -f /opt/doimus/docker-compose.yml down
 RemainAfterExit=yes
 WorkingDirectory=/opt/doimus

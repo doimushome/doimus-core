@@ -177,6 +177,24 @@ jobs:
           path: dist/
       - name: Restore permission
         run: chmod +x dist/doimus-provision
+      # The hub container must be baked into the image: a board that has to
+      # pull on first boot races NTP sync (no RTC, stale fake-hwclock →
+      # "certificate is not yet valid") and anonymous ghcr pulls are
+      # rate-limited. Export the arm64 prod image as the board's tarball.
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Bake hub image tarball
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: prod
+          platforms: linux/arm64
+          push: false
+          tags: doimus-core:local
+          outputs: type=docker,dest=dist/doimus-core.tar
+          build-args: |
+            VERSION=${{ needs.version.outputs.full }}
       - name: Build image-builder Docker image
         run: docker build -t doimus-image-builder image-builder/
       - name: Build ${{ matrix.target }} image
