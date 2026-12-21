@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-"log/slog"
+	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/doimus/backend/config"
 	"github.com/gofiber/fiber/v2"
 	"golang.org/x/mod/semver"
 )
@@ -18,15 +20,23 @@ import (
 // releasesAPI is the GitHub endpoint used to discover the latest release tag.
 const releasesAPI = "https://api.github.com/repos/doimushome/doimus-core/releases/latest"
 
-// systemUpdateHandler reports whether a newer hub release exists.
+// systemUpdateHandler reports whether a newer hub release exists, and asks the
+// hub host to apply it.
 //
-// The hub runs in a container and cannot pull the image it is running from, so
-// applying an update is done on the host (see the Makefile's deploy target).
-// This handler only checks, and caches the answer so the app can poll cheaply.
+// The hub runs in an unprivileged container and cannot pull the image it is
+// running from: applying an update is a host operation. The apply handler
+// writes the update-requested flag the host-side updater watches (the same
+// flag-file pattern as board poweroff and the SSH toggle). The check answer is
+// cached so the app can poll cheaply.
 type systemUpdateHandler struct {
 	log    *slog.Logger
 	client *http.Client
 	url    string
+
+	// consumeWait bounds how long apply waits for the host watcher to consume
+	// the request flag. A watcher removes it within moments; a deployment with
+	// no watcher leaves it, and apply reports that the hub cannot self-update.
+	consumeWait time.Duration
 
 	mu       sync.Mutex
 	cached   *updateStatus
@@ -38,19 +48,114 @@ type updateStatus struct {
 	Latest    string `json:"latest,omitempty"`
 	Available bool   `json:"available"`
 	Error     string `json:"error,omitempty"`
+	// State and Message mirror the host updater's status file while an update
+	// runs; empty string means no host updater has reported anything.
+	State   string `json:"state,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// hostUpdateStatus is the file the host-side updater writes to
+// UpdateStatusPath while it pulls and restarts the hub.
+type hostUpdateStatus struct {
+	State   string `json:"state"`
+	Version string `json:"version,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 func newSystemUpdateHandler(log *slog.Logger, client *http.Client) *systemUpdateHandler {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return &systemUpdateHandler{log: log, client: client, url: releasesAPI}
+	return &systemUpdateHandler{log: log, client: client, url: releasesAPI, consumeWait: 8 * time.Second}
 }
 
-// check reports the current version and whether a newer release is available.
+// check reports the current version and whether a newer release is available,
+// plus the host updater's live state when it has reported one.
 // GET /api/v1/system/update/check
 func (h *systemUpdateHandler) check(c *fiber.Ctx) error {
-	return ok(c, h.status(c.Context()))
+	st := h.status(c.Context())
+	// Read the host status live, never from the cache: the app polls this
+	// endpoint while an update is in progress. Stale outcomes are suppressed:
+	// "done" only describes the version now running (and only while it is the
+	// latest), and "failed" matters only while an update is still available.
+	if hs, ok := readHostUpdateStatus(); ok {
+		switch hs.State {
+		case "done":
+			if hs.Version == Version && !st.Available {
+				st.State, st.Message = hs.State, hs.Message
+			}
+		case "failed":
+			if st.Available {
+				st.State, st.Message = hs.State, hs.Message
+			}
+		default:
+			st.State, st.Message = hs.State, hs.Message
+		}
+	}
+	return ok(c, st)
+}
+
+// apply asks the hub host to pull and install the latest release.
+//
+// POST /api/v1/system/update/apply
+//
+// The hub writes the update-requested flag (the target version, from the
+// checked GitHub release) and waits briefly for the host watcher to consume
+// it. The watcher then pulls the image and recreates the container, which
+// restarts the hub — so this returns as soon as the request is taken, not
+// when the update finishes.
+func (h *systemUpdateHandler) apply(c *fiber.Ctx) error {
+	st := h.status(c.Context())
+	if st.Error != "" {
+		return serverError(c, h.log, fmt.Errorf("update check: %s", st.Error))
+	}
+	// Latest passed a semver comparison in status(); build the flag payload.
+	target := strings.TrimSpace(st.Latest)
+	if !st.Available || target == "" {
+		return badRequest(c, "no update available")
+	}
+
+	flag := config.UpdateRequestPath()
+	if err := os.WriteFile(flag, []byte(target+"\n"), 0o644); err != nil {
+		return serverError(c, h.log, fmt.Errorf("write update request: %w", err))
+	}
+
+	// The host watcher removes the flag as soon as it starts, then spends
+	// minutes pulling the image. If nobody consumes it, this deployment has no
+	// host updater (dev, hand-rolled compose): remove it and say so.
+	deadline := time.Now().Add(h.consumeWait)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(flag); os.IsNotExist(err) {
+			if h.log != nil {
+				h.log.Info("update requested; waiting for the host updater to apply it", "version", target)
+			}
+			return ok(c, fiber.Map{"requested": true, "version": target})
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	if err := os.Remove(flag); err != nil && !os.IsNotExist(err) {
+		h.log.Warn("could not remove unconsumed update flag", "error", err, "path", flag)
+	}
+	msg := "this hub has no host updater — update it from the hub host (re-run the installer, or run docker compose pull && docker compose up -d)"
+	return c.Status(fiber.StatusNotImplemented).JSON(apiResponse{Error: &msg})
+}
+
+// readHostUpdateStatus reads the status file written by the host-side updater.
+// A missing or unreadable file means no host updater is reporting.
+func readHostUpdateStatus() (hostUpdateStatus, bool) {
+	raw, err := os.ReadFile(config.UpdateStatusPath())
+	if err != nil {
+		return hostUpdateStatus{}, false
+	}
+	var st hostUpdateStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return hostUpdateStatus{}, false
+	}
+	if st.State == "" {
+		return hostUpdateStatus{}, false
+	}
+	return st, true
 }
 
 func (h *systemUpdateHandler) status(ctx context.Context) updateStatus {

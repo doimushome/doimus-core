@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch for a Doimus hub update request
+# The hub writes /opt/doimus/data/update-requested when the user taps Install
+# on the Hub updates screen in the app. The path unit reacts within moments
+# and triggers doimus-update.service; the timer below is the polling fallback
+# (inotify may not fire across the Docker bind mount).
+
+[Path]
+PathExists=/opt/doimus/data/update-requested
+Unit=doimus-update.service
+
+[Install]
+WantedBy=multi-user.target

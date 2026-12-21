@@ -411,10 +411,16 @@ cp /builder/files/doimus-poweroff.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-ssh-sync.path "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-ssh-sync.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-ssh-sync.timer "$ROOTFS_MNT/etc/systemd/system/"
+cp /builder/files/doimus-update.path "$ROOTFS_MNT/etc/systemd/system/"
+cp /builder/files/doimus-update.service "$ROOTFS_MNT/etc/systemd/system/"
+cp /builder/files/doimus-update.timer "$ROOTFS_MNT/etc/systemd/system/"
 # SSH exposure reconciler (runs on boot and on every toggle from the app)
 mkdir -p "$ROOTFS_MNT/usr/local/bin"
 cp /builder/files/doimus-ssh-sync.sh "$ROOTFS_MNT/usr/local/bin/doimus-ssh-sync.sh"
 chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-ssh-sync.sh"
+# Hub updater (applies an update requested from the app's Hub updates screen)
+cp /builder/files/doimus-update.sh "$ROOTFS_MNT/usr/local/bin/doimus-update.sh"
+chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-update.sh"
 # WiFi AP configs (hostapd + dnsmasq)
 mkdir -p "$ROOTFS_MNT/etc/hostapd" "$ROOTFS_MNT/etc/dnsmasq.d"
 cp /builder/files/hostapd.conf "$ROOTFS_MNT/etc/hostapd/doimus.conf"
@@ -459,6 +465,12 @@ ln -sf /etc/systemd/system/doimus-ssh-sync.path \
 # across the Docker bind mount.
 ln -sf /etc/systemd/system/doimus-ssh-sync.timer \
   "$ROOTFS_MNT/etc/systemd/system/timers.target.wants/doimus-ssh-sync.timer" 2>/dev/null || true
+# Update request watcher: path unit for immediacy, timer as the inotify
+# fallback across the Docker bind mount.
+ln -sf /etc/systemd/system/doimus-update.path \
+  "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-update.path" 2>/dev/null || true
+ln -sf /etc/systemd/system/doimus-update.timer \
+  "$ROOTFS_MNT/etc/systemd/system/timers.target.wants/doimus-update.timer" 2>/dev/null || true
 # The boot-time sync applies the persisted SSH choice before the watcher takes
 # over, and reports the state back so a fresh board shows off rather than unknown.
 ln -sf /etc/systemd/system/doimus-ssh-sync.service \

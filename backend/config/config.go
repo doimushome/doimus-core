@@ -249,6 +249,23 @@ func SSHActivePath() string {
 	return filepath.Join(DataDirectory(), "ssh-active")
 }
 
+// UpdateRequestPath returns the path of the update request flag. The hub writes
+// the target version when the user taps Install in the app; a host-side systemd
+// watcher (doimus-update.path/.timer, installed by the Doimus image and the
+// Linux installer) consumes it, pulls that image, and recreates the container.
+// The container is unprivileged and cannot replace its own image.
+func UpdateRequestPath() string {
+	return filepath.Join(DataDirectory(), "update-requested")
+}
+
+// UpdateStatusPath returns the path of the status file the host-side updater
+// writes while it pulls and restarts the hub (pulling | restarting | done |
+// failed). The hub reads it in /system/update/check so the app can show
+// progress; absent on deployments without the host updater.
+func UpdateStatusPath() string {
+	return filepath.Join(DataDirectory(), "update-status.json")
+}
+
 // DataDirectory returns the data directory, respecting DOIMUS_DATA env var.
 func DataDirectory() string {
 	if d := os.Getenv("DOIMUS_DATA"); d != "" {

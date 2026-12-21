@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply pending Doimus hub updates (fallback for the path trigger)
+# Fallback for doimus-update.path: inotify may not fire when update-requested
+# is written through a Docker bind mount. The update script exits at once when
+# no request is pending, so a 10 s tick is nearly free.
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=10s
+Unit=doimus-update.service
+
+[Install]
+WantedBy=timers.target

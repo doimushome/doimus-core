@@ -156,6 +156,10 @@ deploy:
 		image-builder/files/doimus-ssh-sync.service \
 		image-builder/files/doimus-ssh-sync.timer \
 		image-builder/files/doimus-ssh-sync.sh \
+		image-builder/files/doimus-update.path \
+		image-builder/files/doimus-update.service \
+		image-builder/files/doimus-update.timer \
+		image-builder/files/doimus-update.sh \
 		$(PI_HOST):/tmp/
 	ssh $(PI_HOST) "sudo mkdir -p /opt/doimus/data && \
 		sudo chown 1000:1000 /opt/doimus/data && \
@@ -164,15 +168,19 @@ deploy:
 			/tmp/doimus-wifi.service \
 			/tmp/doimus-poweroff.path /tmp/doimus-poweroff.service \
 			/tmp/doimus-ssh-sync.path /tmp/doimus-ssh-sync.service \
-			/tmp/doimus-ssh-sync.timer /etc/systemd/system/ && \
-		sudo mv /tmp/doimus-wifi.sh /tmp/doimus-ssh-sync.sh /usr/local/bin/ && \
-		sudo chmod 755 /usr/local/bin/doimus-wifi.sh /usr/local/bin/doimus-ssh-sync.sh && \
+			/tmp/doimus-ssh-sync.timer \
+			/tmp/doimus-update.path /tmp/doimus-update.service \
+			/tmp/doimus-update.timer /etc/systemd/system/ && \
+		sudo mv /tmp/doimus-wifi.sh /tmp/doimus-ssh-sync.sh /tmp/doimus-update.sh /usr/local/bin/ && \
+		sudo chmod 755 /usr/local/bin/doimus-wifi.sh /usr/local/bin/doimus-ssh-sync.sh /usr/local/bin/doimus-update.sh && \
 		sudo systemctl daemon-reload && \
 		sudo systemctl enable doimus-wifi.service && \
 		sudo systemctl enable --now doimus-poweroff.path && \
 		sudo systemctl enable --now doimus-ssh-sync.path && \
 		sudo systemctl enable --now doimus-ssh-sync.timer && \
 		sudo systemctl start doimus-ssh-sync.service && \
+		sudo systemctl enable --now doimus-update.path && \
+		sudo systemctl enable --now doimus-update.timer && \
 		cd /opt/doimus && \
 		echo "$(GHCR_TOKEN)" | docker login ghcr.io -u $(GHCR_USER) --password-stdin && \
 		docker compose -f docker-compose.yml pull && \

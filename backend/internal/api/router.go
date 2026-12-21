@@ -200,7 +200,7 @@ var PoweroffCh = make(chan struct{}, 1)
 
 // Version is the Doimus backend version. Overridden via ldflags during release builds.
 // Default: 0.0.0-dev for local development.
-var Version = "0.1.2"
+var Version = "0.1.3"
 
 const (
 	jwtExpiry    = 30 * 24 * time.Hour
@@ -423,6 +423,7 @@ func SetupRoutes(
 	}
 	uh := newSystemUpdateHandler(log, nil)
 	v1.Get("/system/update/check", uh.check)
+	v1.Post("/system/update/apply", uh.apply)
 
 	// Devices
 	dh := &devicesHandler{reg: reg, hub: hub, engine: eng, mgr: mgr, log: log}

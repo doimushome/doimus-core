@@ -70,6 +70,12 @@ you. Every failure names the step it happened at.
 Re-running the one-liner is the upgrade path: it pulls the newest image and
 restarts the container, leaving data and pairings untouched.
 
+Hubs installed this way (and flashed boards) can also update from the app:
+**Settings → Hub updates → Install**. The installer sets up a small systemd
+watcher on the host. The hub writes an update request when you tap Install, the
+watcher pulls that image, recreates the container and rolls back if the new
+version never reports healthy — no login on the host needed.
+
 ```bash
 # logs
 docker compose -f /opt/doimus/docker-compose.yml logs -f
@@ -292,14 +298,14 @@ Doimus uses **`MAJOR.MINOR.PATCH`** for tagged releases and
 
 | Source | Example | When |
 |---|---|---|
-| Git tag (`v0.1.2`) | `0.1.2` | Tagged release |
-| Untagged commit | `0.1.2-dev+abc1234` | Push to `main` / local dev |
+| Git tag (`v0.1.3`) | `0.1.3` | Tagged release |
+| Untagged commit | `0.1.3-dev+abc1234` | Push to `main` / local dev |
 | Local dev (no ldflags) | `0.0.0-dev` | `go run` or bare `go build` |
 
 Injected at build time via Go `ldflags`:
 
 ```bash
-go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.2" ./cmd/doimus
+go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.3" ./cmd/doimus
 ```
 
 ---

@@ -109,8 +109,11 @@ func main() {
 	// A poweroff request flag that was never consumed (no host watcher, or the
 	// board lost power mid-shutdown) must not linger: the image's path unit
 	// would see it at next boot and power the board off again.
-	// Same for an SSH toggle left in limbo after a crash.
-	for _, p := range []string{config.PoweroffFlagPath(), config.SSHDesiredPath(), config.SSHActivePath()} {
+	// Same for an SSH toggle left in limbo after a crash, and for an update
+	// request whose host watcher already ran (or never existed): replaying it
+	// after a restart would re-trigger the pull loop. update-status.json is
+	// deliberately kept — the app reads it to show how the update went.
+	for _, p := range []string{config.PoweroffFlagPath(), config.SSHDesiredPath(), config.SSHActivePath(), config.UpdateRequestPath()} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			log.Warn("could not remove stale state flag", "error", err, "path", p)
 		}

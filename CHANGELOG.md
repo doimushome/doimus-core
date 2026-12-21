@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-21
+
+### Added
+
+- App-driven hub updates: the Hub updates screen installs the available
+  release instead of only restarting the hub. `POST /api/v1/system/update/apply`
+  writes an update-requested flag; a host-side systemd watcher
+  (`doimus-update.path` / `doimus-update.timer`, installed by the board image
+  and the Linux installer) pulls the requested image, recreates the compose
+  stack, waits for the hub healthcheck, and rolls back if the new version
+  never becomes healthy. Progress is reported back through
+  `/api/v1/system/update/check`. No SSH needed.
+
 ## [0.1.2] - 2026-12-21
 
 ### Fixed
@@ -144,6 +157,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.1.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.3
 [0.1.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.2
 [0.1.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.1
 [0.1.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.0

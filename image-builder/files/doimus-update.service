@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply a Doimus hub update requested from the app
+# Runs /usr/local/bin/doimus-update.sh, which is a no-op unless the hub wrote
+# an update request. It pulls the requested image, recreates the compose
+# stack, waits for the hub healthcheck, and rolls back if the new image never
+# becomes healthy. The hub container itself is unprivileged and cannot replace
+# its own image, which is why this runs on the host.
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/doimus-update.sh
