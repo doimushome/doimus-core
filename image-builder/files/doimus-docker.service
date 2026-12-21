@@ -29,7 +29,7 @@ ExecStartPre=/bin/chown -R 1000:1000 /opt/doimus/data
 ExecStartPre=/usr/local/bin/doimus-wait-timesync.sh
 # Retry compose so a transient network/registry failure (or a late clock sync)
 # recovers without rebooting.
-ExecStart=/bin/sh -c 'attempt=1; while [ "$attempt" -le 5 ]; do /usr/bin/docker compose -f /opt/doimus/docker-compose.yml up -d && exit 0; echo "$(date): docker compose up failed (attempt $attempt/5), retrying in 15s" >> /boot/doimus/docker.log; attempt=$((attempt + 1)); sleep 15; done; echo "$(date): docker compose up failed after 5 attempts" >> /boot/doimus/docker.log; exit 1'
+ExecStart=/bin/sh -c 'for attempt in 1 2 3 4 5; do /usr/bin/docker compose -f /opt/doimus/docker-compose.yml up -d && exit 0; echo "$(date): docker compose up failed (attempt $attempt/5), retrying in 15s" >> /boot/doimus/docker.log; sleep 15; done; echo "$(date): docker compose up failed after 5 attempts" >> /boot/doimus/docker.log; exit 1'
 ExecStop=/usr/bin/docker compose -f /opt/doimus/docker-compose.yml down
 RemainAfterExit=yes
 WorkingDirectory=/opt/doimus

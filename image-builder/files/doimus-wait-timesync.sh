@@ -10,30 +10,25 @@ set -uo pipefail
 
 LOG="/boot/doimus/docker.log"
 STAMP="/run/systemd/timesync/synchronized"
-WAIT_SECS="${DOIMUS_TIMESYNC_WAIT:-60}"
+WAIT_SECS=60
 
 log() {
   echo "$(date '+%Y-%m-%d %H:%M:%S'): wait-timesync: $*" >> "$LOG" 2>/dev/null || true
 }
 
-# Ensure systemd-timesyncd is permitted and running (Debian's default NTP client).
+# Enables and starts systemd-timesyncd if it is not already running.
 timedatectl set-ntp true 2>/dev/null || true
-systemctl start systemd-timesyncd.service 2>/dev/null || true
 
-if [ -e "$STAMP" ]; then
-  log "clock already synchronized ($(date -u '+%Y-%m-%d %H:%M:%SZ'))"
-  exit 0
-fi
-
-log "waiting up to ${WAIT_SECS}s for NTP sync (clock now: $(date -u '+%Y-%m-%d %H:%M:%SZ'))"
-deadline=$(( $(date +%s) + WAIT_SECS ))
-while [ ! -e "$STAMP" ]; do
-  if [ "$(date +%s)" -ge "$deadline" ]; then
-    log "WARNING: clock not synchronized after ${WAIT_SECS}s (clock: $(date -u '+%Y-%m-%d %H:%M:%SZ')); continuing"
-    exit 0
-  fi
+[ -e "$STAMP" ] || log "waiting up to ${WAIT_SECS}s for NTP sync (clock now: $(date -u '+%Y-%m-%dT%H:%M:%SZ'))"
+i=0
+while [ ! -e "$STAMP" ] && [ "$i" -lt "$WAIT_SECS" ]; do
   sleep 1
+  i=$((i + 1))
 done
 
-log "clock synchronized ($(date -u '+%Y-%m-%d %H:%M:%SZ'))"
+if [ -e "$STAMP" ]; then
+  log "clock synchronized ($(date -u '+%Y-%m-%dT%H:%M:%SZ'))"
+else
+  log "WARNING: clock not synchronized after ${WAIT_SECS}s (clock: $(date -u '+%Y-%m-%dT%H:%M:%SZ')); continuing"
+fi
 exit 0

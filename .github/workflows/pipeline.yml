@@ -190,7 +190,6 @@ jobs:
           file: backend/Dockerfile
           target: prod
           platforms: linux/arm64
-          push: false
           tags: doimus-core:local
           outputs: type=docker,dest=dist/doimus-core.tar
           build-args: |

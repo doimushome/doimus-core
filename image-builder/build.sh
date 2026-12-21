@@ -466,12 +466,9 @@ ln -sf /etc/systemd/system/doimus-ssh-sync.service \
 
 # ── Time sync ────────────────────────────────────────────────────
 # The board has no RTC: it boots at the fake-hwclock timestamp and NTP can only
-# sync once WiFi is up. Make sure systemd-timesyncd is enabled and retries
-# quickly after the link appears, so doimus-wait-timesync.sh rarely has to wait.
-mkdir -p "$ROOTFS_MNT/etc/systemd/system/sysinit.target.wants" \
-  "$ROOTFS_MNT/etc/systemd/timesyncd.conf.d"
-ln -sf /usr/lib/systemd/system/systemd-timesyncd.service \
-  "$ROOTFS_MNT/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" 2>/dev/null || true
+# sync once WiFi is up. Retry quickly after the link appears so
+# doimus-wait-timesync.sh rarely has to wait.
+mkdir -p "$ROOTFS_MNT/etc/systemd/timesyncd.conf.d"
 printf '[Time]\nConnectionRetrySec=5\n' > "$ROOTFS_MNT/etc/systemd/timesyncd.conf.d/doimus.conf"
 # Seed fake-hwclock with the build time instead of the base image's timestamp,
 # so even before NTP syncs the clock is only as stale as the image itself.
