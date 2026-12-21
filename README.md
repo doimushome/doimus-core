@@ -323,14 +323,14 @@ Doimus uses **`MAJOR.MINOR.PATCH`** for tagged releases and
 
 | Source | Example | When |
 |---|---|---|
-| Git tag (`v0.1.4`) | `0.1.4` | Tagged release |
-| Untagged commit | `0.1.4-dev+abc1234` | Push to `main` / local dev |
+| Git tag (`v0.1.5`) | `0.1.5` | Tagged release |
+| Untagged commit | `0.1.5-dev+abc1234` | Push to `main` / local dev |
 | Local dev (no ldflags) | `0.0.0-dev` | `go run` or bare `go build` |
 
 Injected at build time via Go `ldflags`:
 
 ```bash
-go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.4" ./cmd/doimus
+go build -ldflags="-X github.com/doimus/backend/internal/api.Version=0.1.5" ./cmd/doimus
 ```
 
 ---

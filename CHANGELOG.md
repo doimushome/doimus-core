@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-21
+
+### Added
+
+- Plugin-hosted web UIs: a plugin manifest can declare a loopback `web` port
+  (optionally configurable through `port_field`), and the hub proxies it on its
+  own port under `/web/<package>/` (including WebSocket upgrades) without
+  publishing another port.
+
+### Changed
+
+- Internal cleanup of the core scheduled-backup scheduler and stored-secret
+  handling; no behavior change.
+
 ## [0.1.4] - 2026-12-21
 
 ### Added

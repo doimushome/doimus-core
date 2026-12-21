@@ -33,10 +33,7 @@ type ServiceConfig struct {
 }
 
 type Service struct {
-	cfg        ServiceConfig
-	log        *slog.Logger
-	now        func() time.Time
-	retryDelay time.Duration
+	cfg ServiceConfig
 
 	mu      sync.Mutex
 	running bool
@@ -48,18 +45,16 @@ type Service struct {
 }
 
 func NewService(cfg ServiceConfig) *Service {
-	s := &Service{cfg: cfg, log: cfg.Log, now: cfg.Now, retryDelay: cfg.RetryDelay}
-	if s.log == nil {
-		s.log = slog.New(slog.DiscardHandler)
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
 	}
-	if s.now == nil {
-		s.now = time.Now
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
-	if s.retryDelay <= 0 {
-		s.retryDelay = defaultRetryDelay
+	if cfg.RetryDelay <= 0 {
+		cfg.RetryDelay = defaultRetryDelay
 	}
-	s.ctx = context.Background()
-	return s
+	return &Service{cfg: cfg, ctx: context.Background()}
 }
 
 func (s *Service) Start() {
@@ -115,10 +110,7 @@ func (s *Service) cleanupStaleArchives() {
 func (s *Service) activeContext() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx != nil {
-		return s.ctx
-	}
-	return context.Background()
+	return s.ctx
 }
 
 func (s *Service) isRunning() bool {
@@ -152,22 +144,22 @@ func (s *Service) startRun(ctx context.Context, trigger, slotKey string) bool {
 func (s *Service) tick(ctx context.Context) {
 	cfg, err := LoadScheduleConfig(s.cfg.Store)
 	if err != nil {
-		s.log.Warn("backup schedule: read config failed", "error", err)
+		s.cfg.Log.Warn("backup schedule: read config failed", "error", err)
 		return
 	}
 	if !cfg.Enabled {
 		return
 	}
 	if err := cfg.Validate(); err != nil {
-		s.log.Warn("backup schedule: invalid config", "error", err)
+		s.cfg.Log.Warn("backup schedule: invalid config", "error", err)
 		return
 	}
 	loc, err := ResolveScheduleLocation(cfg, s.cfg.HubTimezone)
 	if err != nil {
-		s.log.Warn("backup schedule: invalid timezone", "error", err)
+		s.cfg.Log.Warn("backup schedule: invalid timezone", "error", err)
 		return
 	}
-	latest, ok := LatestScheduleSlot(s.now(), loc, cfg)
+	latest, ok := LatestScheduleSlot(s.cfg.Now(), loc, cfg)
 	if !ok {
 		return
 	}
@@ -176,13 +168,13 @@ func (s *Service) tick(ctx context.Context) {
 	state, err := LoadRunState(s.cfg.Store)
 	if err != nil {
 		s.stateMu.Unlock()
-		s.log.Warn("backup schedule: read state failed", "error", err)
+		s.cfg.Log.Warn("backup schedule: read state failed", "error", err)
 		return
 	}
 	if state.LastSlotKey == "" {
 		state.LastSlotKey = latest.Key
 		if err := SaveRunState(s.cfg.Store, state); err != nil {
-			s.log.Warn("backup schedule: save seeded state failed", "error", err)
+			s.cfg.Log.Warn("backup schedule: save seeded state failed", "error", err)
 		}
 		s.stateMu.Unlock()
 		return
@@ -202,7 +194,7 @@ func (s *Service) tick(ctx context.Context) {
 }
 
 func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
-	s.log.Info("backup run started", "trigger", trigger)
+	s.cfg.Log.Info("backup run started", "trigger", trigger)
 
 	cfg, err := LoadScheduleConfig(s.cfg.Store)
 	if err != nil {
@@ -219,7 +211,7 @@ func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
 		return
 	}
 
-	now := s.now().UTC()
+	now := s.cfg.Now().UTC()
 	stamp := now.Format("20060102-150405")
 	filename := fmt.Sprintf("doimus-backup-%s.doimus", stamp)
 	if cfg.Mode == "migration" {
@@ -257,7 +249,7 @@ func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
 			break
 		} else {
 			lastErr = err
-			s.log.Warn("backup upload attempt failed",
+			s.cfg.Log.Warn("backup upload attempt failed",
 				"attempt", attempt,
 				"destination", cfg.Destination,
 				"error", err,
@@ -266,7 +258,7 @@ func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if attempt < maxUploadAttempts && !waitRetry(ctx, s.retryDelay) {
+		if attempt < maxUploadAttempts && !waitRetry(ctx, s.cfg.RetryDelay) {
 			return
 		}
 	}
@@ -276,12 +268,12 @@ func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
 	}
 
 	if deleted, err := dest.Prune(ctx, cfg, cfg.Retention); err != nil {
-		s.log.Warn("backup retention cleanup failed", "error", err)
+		s.cfg.Log.Warn("backup retention cleanup failed", "error", err)
 	} else if deleted > 0 {
-		s.log.Info("backup retention removed old backups", "count", deleted)
+		s.cfg.Log.Info("backup retention removed old backups", "count", deleted)
 	}
 
-	completedAt := s.now().UTC().Format(time.RFC3339)
+	completedAt := s.cfg.Now().UTC().Format(time.RFC3339)
 	s.updateState(func(state *RunState) {
 		if slotKey != "" {
 			state.LastSlotKey = slotKey
@@ -294,7 +286,7 @@ func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
 		state.LastDestination = dest.Label()
 		state.LastMode = cfg.Mode
 	})
-	s.log.Info("backup uploaded",
+	s.cfg.Log.Info("backup uploaded",
 		"destination", dest.Label(),
 		"filename", filename,
 		"size", size,
@@ -302,12 +294,12 @@ func (s *Service) executeRun(ctx context.Context, trigger, slotKey string) {
 }
 
 func (s *Service) recordFailure(slotKey, destination, mode, message string) {
-	s.log.Error("backup failed", "error", message)
+	s.cfg.Log.Error("backup failed", "error", message)
 	s.updateState(func(state *RunState) {
 		if slotKey != "" {
 			state.LastSlotKey = slotKey
 		}
-		state.LastRunAt = s.now().UTC().Format(time.RFC3339)
+		state.LastRunAt = s.cfg.Now().UTC().Format(time.RFC3339)
 		state.LastStatus = "error"
 		state.LastError = message
 		if destination != "" {
@@ -328,12 +320,12 @@ func (s *Service) updateState(update func(*RunState)) {
 	defer s.stateMu.Unlock()
 	state, err := LoadRunState(s.cfg.Store)
 	if err != nil {
-		s.log.Warn("read backup state failed", "error", err)
+		s.cfg.Log.Warn("read backup state failed", "error", err)
 		return
 	}
 	update(&state)
 	if err := SaveRunState(s.cfg.Store, state); err != nil {
-		s.log.Warn("save backup state failed", "error", err)
+		s.cfg.Log.Warn("save backup state failed", "error", err)
 	}
 }
 
@@ -357,7 +349,7 @@ func (s *Service) View() (ScheduleResponse, error) {
 		LastMode:        state.LastMode,
 	}
 	if loc, err := ResolveScheduleLocation(cfg, s.cfg.HubTimezone); err == nil {
-		if next, ok := NextScheduleSlot(s.now(), loc, cfg); ok {
+		if next, ok := NextScheduleSlot(s.cfg.Now(), loc, cfg); ok {
 			status.NextRunAt = next.RunAt.Format(time.RFC3339)
 		}
 	}
@@ -378,7 +370,7 @@ func (s *Service) UpdateConfig(incoming ScheduleConfig) (ScheduleResponse, error
 	}
 	loc, err := ResolveScheduleLocation(merged, s.cfg.HubTimezone)
 	if err == nil {
-		if latest, ok := LatestScheduleSlot(s.now(), loc, merged); ok {
+		if latest, ok := LatestScheduleSlot(s.cfg.Now(), loc, merged); ok {
 			s.updateState(func(state *RunState) {
 				state.LastSlotKey = latest.Key
 			})

@@ -94,28 +94,14 @@ func slotForKey(cfg ScheduleConfig, year int, month time.Month, day, hour, minut
 }
 
 func LatestScheduleSlot(now time.Time, loc *time.Location, cfg ScheduleConfig) (ScheduleSlot, bool) {
-	hour, minute, ok := ParseClock(cfg.Time)
-	if !ok || loc == nil {
-		return ScheduleSlot{}, false
-	}
-	nowLocal := now.In(loc)
-	scheduledMinutes := hour*60 + minute
-	nowMinutes := nowLocal.Hour()*60 + nowLocal.Minute()
-
-	for offset := 0; offset <= 32; offset++ {
-		ref := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()-offset, 12, 0, 0, 0, loc)
-		if !eligibleDay(ref.Weekday(), ref.Day(), cfg) {
-			continue
-		}
-		if offset == 0 && scheduledMinutes > nowMinutes {
-			continue
-		}
-		return slotForKey(cfg, ref.Year(), ref.Month(), ref.Day(), hour, minute, loc), true
-	}
-	return ScheduleSlot{}, false
+	return scheduledSlot(now, loc, cfg, false)
 }
 
 func NextScheduleSlot(now time.Time, loc *time.Location, cfg ScheduleConfig) (ScheduleSlot, bool) {
+	return scheduledSlot(now, loc, cfg, true)
+}
+
+func scheduledSlot(now time.Time, loc *time.Location, cfg ScheduleConfig, next bool) (ScheduleSlot, bool) {
 	hour, minute, ok := ParseClock(cfg.Time)
 	if !ok || loc == nil {
 		return ScheduleSlot{}, false
@@ -123,13 +109,17 @@ func NextScheduleSlot(now time.Time, loc *time.Location, cfg ScheduleConfig) (Sc
 	nowLocal := now.In(loc)
 	scheduledMinutes := hour*60 + minute
 	nowMinutes := nowLocal.Hour()*60 + nowLocal.Minute()
+	step := 1
+	if !next {
+		step = -1
+	}
 
 	for offset := 0; offset <= 32; offset++ {
-		ref := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()+offset, 12, 0, 0, 0, loc)
+		ref := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()+step*offset, 12, 0, 0, 0, loc)
 		if !eligibleDay(ref.Weekday(), ref.Day(), cfg) {
 			continue
 		}
-		if offset == 0 && scheduledMinutes <= nowMinutes {
+		if offset == 0 && ((next && scheduledMinutes <= nowMinutes) || (!next && scheduledMinutes > nowMinutes)) {
 			continue
 		}
 		return slotForKey(cfg, ref.Year(), ref.Month(), ref.Day(), hour, minute, loc), true
