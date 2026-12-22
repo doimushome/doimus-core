@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-22
+
+### Added
+
+- Alert classification for the away-only notification filter: doorbell, door/window
+  and door-unlock alerts (`doorbell`, `contact`, `locked`) still notify while somebody
+  is home, while motion and the rest stay silent. The alert catalog exposes
+  `while_home` so the app marks them.
+
 ## [0.1.6] - 2026-12-22
 
 ### Fixed
@@ -198,6 +207,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.1.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.7
 [0.1.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.3
 [0.1.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.2
 [0.1.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.1

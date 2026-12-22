@@ -201,7 +201,7 @@ var PoweroffCh = make(chan struct{}, 1)
 
 // Version is the Doimus backend version. Overridden via ldflags during release builds.
 // Default: 0.0.0-dev for local development.
-var Version = "0.1.6"
+var Version = "0.1.7"
 
 const (
 	jwtExpiry    = 30 * 24 * time.Hour
