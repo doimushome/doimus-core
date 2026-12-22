@@ -732,7 +732,8 @@ func (c *Client) markSent(deviceID, key string, at time.Time) {
 
 // allow reports whether a notification for a state key should be delivered, given
 // the quiet-hours window and the away-only filter. Safety keys always pass, so a
-// leak never waits for morning.
+// leak never waits for morning. While-home keys (doorbell, contact, locked) still
+// notify when somebody is home, but still respect quiet hours.
 func (c *Client) allow(key string, prefs Preferences) bool {
 	if isSafetyKey(key) {
 		return true
@@ -741,6 +742,9 @@ func (c *Client) allow(key string, prefs Preferences) bool {
 		return false
 	}
 	if prefs.AwayOnly {
+		if isWhileHomeKey(key) {
+			return true
+		}
 		if home, known := c.presenceState(); known && home {
 			return false
 		}

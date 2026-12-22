@@ -198,6 +198,19 @@ func TestIsSafetyKey(t *testing.T) {
 	}
 }
 
+func TestIsWhileHomeKey(t *testing.T) {
+	for _, key := range []string{"doorbell", "contact", "locked"} {
+		if !isWhileHomeKey(key) {
+			t.Errorf("expected %q to be a while-home key", key)
+		}
+	}
+	for _, key := range []string{"motion", "occupancy", "battery_low", "leak", "pm25"} {
+		if isWhileHomeKey(key) {
+			t.Errorf("expected %q not to be a while-home key", key)
+		}
+	}
+}
+
 func TestCategoryPush(t *testing.T) {
 	if got := categoryPush("motion", "true"); got != "Motion" {
 		t.Errorf("motion push: got %q", got)

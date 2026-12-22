@@ -18,6 +18,11 @@ type AlertCategory struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
 	Push  string `json:"push"`
+	// WhileHome marks a category that still notifies while somebody is home even
+	// when the away-only filter is on — a doorbell, an opened door/window or a
+	// door unlock is news whether the house is empty or not. It still respects
+	// quiet hours; only life-safety keys bypass those.
+	WhileHome bool `json:"while_home,omitempty"`
 }
 
 // BuiltinCategories is the curated set a user can toggle. Keys come from the
@@ -30,15 +35,15 @@ type AlertCategory struct {
 // precision over brevity.
 var BuiltinCategories = []AlertCategory{
 	{Key: "motion", Value: "true", Label: "Motion detected", Push: "Motion"},
-	{Key: "contact", Value: "true", Label: "Door or window opened", Push: "Opened"},
-	{Key: "doorbell", Value: "true", Label: "Doorbell ringing", Push: "Doorbell"},
+	{Key: "contact", Value: "true", Label: "Door or window opened", Push: "Opened", WhileHome: true},
+	{Key: "doorbell", Value: "true", Label: "Doorbell ringing", Push: "Doorbell", WhileHome: true},
 	{Key: "leak", Value: "true", Label: "Water leak detected", Push: "Water leak"},
 	{Key: "smoke", Value: "true", Label: "Smoke detected", Push: "Smoke"},
 	{Key: "gas", Value: "true", Label: "Gas detected", Push: "Gas"},
 	{Key: "alarm", Value: "true", Label: "Security alarm triggered", Push: "Alarm"},
 	{Key: "battery_low", Value: "true", Label: "Low battery", Push: "Low battery"},
 	{Key: "occupancy", Value: "true", Label: "Occupancy detected", Push: "Occupied"},
-	{Key: "locked", Value: "false", Label: "Door unlocked", Push: "Unlocked"},
+	{Key: "locked", Value: "false", Label: "Door unlocked", Push: "Unlocked", WhileHome: true},
 }
 
 // Preferences is the friendly notification model, hub-wide.
@@ -54,7 +59,8 @@ type Preferences struct {
 	// to every notification except the safety keys, which always fire.
 	QuietHours QuietHours `json:"quiet_hours"`
 	// AwayOnly suppresses notifications while somebody is home, using the BLE
-	// presence sensors as the source of truth. Safety keys still fire.
+	// presence sensors as the source of truth. Safety keys and while-home
+	// alerts (doorbell, contact, locked) still fire.
 	AwayOnly bool `json:"away_only"`
 }
 
@@ -73,6 +79,18 @@ var safetyKeys = map[string]bool{"leak": true, "smoke": true, "gas": true, "alar
 
 // isSafetyKey reports whether a state key belongs to a life-safety alert.
 func isSafetyKey(key string) bool { return safetyKeys[key] }
+
+// isWhileHomeKey reports whether a state key belongs to an alert that still
+// fires while somebody is home. Derived from BuiltinCategories so the catalog
+// (and the app it is served to) stays the single source of truth.
+func isWhileHomeKey(key string) bool {
+	for _, category := range BuiltinCategories {
+		if category.Key == key && category.WhileHome {
+			return true
+		}
+	}
+	return false
+}
 
 // Validate checks the user-editable fields and returns a message on the first
 // problem, or "" when the preferences are usable. Kept here so the API can

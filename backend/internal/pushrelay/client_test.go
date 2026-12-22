@@ -475,6 +475,19 @@ func contactWindow() *registry.Device {
 	return &registry.Device{ID: "win-1", Name: "Kitchen Window", Type: registry.TypeSensor, Room: "Kitchen"}
 }
 
+// presenceFeeder is a BLE person tracker reporting the given occupancy.
+func presenceFeeder(occupied bool) *registry.Device {
+	occupancy := 0
+	if occupied {
+		occupancy = 1
+	}
+	return &registry.Device{
+		ID: "ble-me", Name: "Me", Type: registry.TypeSensor,
+		Capabilities: []string{"occupancy", "rssi"},
+		State:        map[string]any{"occupancy": occupancy},
+	}
+}
+
 // quiet hours: a door/window alert waits for morning, a leak does not.
 func TestQuietHoursSuppressesButSafetyBypasses(t *testing.T) {
 	c, received := gatedClient(t, Preferences{
@@ -497,26 +510,79 @@ func TestQuietHoursSuppressesButSafetyBypasses(t *testing.T) {
 
 func TestAwayOnlySuppressesWhileHome(t *testing.T) {
 	c, received := gatedClient(t, Preferences{
-		Categories: map[string]bool{"contact": true},
+		Categories: map[string]bool{"motion": true},
 		AwayOnly:   true,
 	},
-		contactWindow(),
-		&registry.Device{
-			ID: "ble-me", Name: "Me", Type: registry.TypeSensor,
-			Capabilities: []string{"occupancy", "rssi"},
-			State:        map[string]any{"occupancy": 1},
-		},
+		&registry.Device{ID: "cam-1", Name: "Hall Camera", Type: registry.TypeCamera, Room: "Hall"},
+		presenceFeeder(true),
 	)
 
 	if !c.Status().PresenceAvailable {
 		t.Error("expected presence to be reported as available")
 	}
 
-	c.HandleStateChange("win-1", map[string]any{"contact": true})
+	c.HandleStateChange("cam-1", map[string]any{"motion": true})
 
 	select {
 	case n := <-received:
 		t.Fatalf("expected no notification while home, got %+v", n)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// While-home keys (doorbell, contact, locked) are news even when somebody is
+// home; Ring's doorbell is the motivating case.
+func TestAwayOnlyDeliversWhileHomeKeysWhileHome(t *testing.T) {
+	cases := []struct {
+		key   string
+		value any
+	}{
+		{"doorbell", true},
+		{"contact", true},
+		{"locked", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			c, received := gatedClient(t, Preferences{
+				Categories: map[string]bool{tc.key: true},
+				AwayOnly:   true,
+			},
+				&registry.Device{ID: "dev-1", Name: "Front Door", Type: registry.TypeSensor, Room: "Hall"},
+				presenceFeeder(true),
+			)
+
+			c.HandleStateChange("dev-1", map[string]any{tc.key: tc.value})
+
+			select {
+			case n := <-received:
+				if n.Data["stateKey"] != tc.key {
+					t.Fatalf("unexpected notification: %+v", n)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("expected %s to notify while home", tc.key)
+			}
+		})
+	}
+}
+
+// The while-home bypass still obeys quiet hours: a doorbell at 3am waits for
+// morning unless it is a life-safety key.
+func TestWhileHomeAlertRespectsQuietHours(t *testing.T) {
+	c, received := gatedClient(t, Preferences{
+		Categories: map[string]bool{"doorbell": true},
+		AwayOnly:   true,
+		QuietHours: quietWindowAround(time.Now()),
+	},
+		&registry.Device{ID: "door-1", Name: "Front Door", Type: registry.TypeSensor, Room: "Hall"},
+		presenceFeeder(true),
+	)
+
+	c.HandleStateChange("door-1", map[string]any{"doorbell": true})
+
+	select {
+	case n := <-received:
+		t.Fatalf("expected doorbell to respect quiet hours, got %+v", n)
 	case <-time.After(300 * time.Millisecond):
 	}
 }
@@ -527,11 +593,7 @@ func TestAwayOnlyDeliversWhileAway(t *testing.T) {
 		AwayOnly:   true,
 	},
 		contactWindow(),
-		&registry.Device{
-			ID: "ble-me", Name: "Me", Type: registry.TypeSensor,
-			Capabilities: []string{"occupancy", "rssi"},
-			State:        map[string]any{"occupancy": 0},
-		},
+		presenceFeeder(false),
 	)
 
 	c.HandleStateChange("win-1", map[string]any{"contact": true})
