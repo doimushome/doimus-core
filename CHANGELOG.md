@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-22
+
+### Fixed
+
+- Disconnecting from a hub now unregisters the phone's push token, so the old
+  hub cannot keep notifying it and another hub can claim the token.
+- Migration backups and restored migration archives no longer carry the push
+  relay enrollment identity; a restored hub re-enrolls fresh while keeping its
+  preferences, rules and recovery secret.
+
+### Changed
+
+- Declare `github.com/fasthttp/websocket` directly in the Go module metadata.
+
 ## [0.1.5] - 2026-12-21
 
 ### Added
