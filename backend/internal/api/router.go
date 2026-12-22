@@ -491,6 +491,7 @@ func SetupRoutes(
 	v1.Get("/push/config", ph.getPushConfig)
 	v1.Put("/push/config", ph.setPushConfig)
 	v1.Post("/push/token", ph.registerPushToken)
+	v1.Post("/push/unregister", ph.unregisterPushToken)
 	v1.Post("/push/send", ph.sendPush)
 
 	// Automations

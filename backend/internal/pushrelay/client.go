@@ -499,6 +499,33 @@ func (c *Client) pushDevice(ctx context.Context, device Device) error {
 	return nil
 }
 
+// UnregisterDevice removes a device token from the relay. Calling it while the
+// hub is not enrolled is a no-op: without a relay identity the hub cannot be
+// sending to that token anyway. The in-memory token remembered for a later
+// enrollment is dropped when it matches, so a disconnected phone is not
+// re-registered by a future enrollment.
+func (c *Client) UnregisterDevice(ctx context.Context, token, platform string) error {
+	c.mu.Lock()
+	if c.device.Token == token && c.device.Platform == platform {
+		c.device = Device{}
+	}
+	relayURL, cfg := c.cfg.RelayURL, c.cfg
+	c.mu.Unlock()
+
+	if !cfg.Enrolled() {
+		return nil
+	}
+
+	body := map[string]string{
+		"token":    token,
+		"platform": platform,
+	}
+	if err := c.doSigned(ctx, http.MethodPost, relayURL+"/v1/unregister", cfg, body, nil); err != nil {
+		return fmt.Errorf("unregister device: %w", err)
+	}
+	return nil
+}
+
 // forwardRememberedDevice replays the remembered token, if any, once the hub
 // has a key — a token that arrived mid-enrollment would otherwise be stranded.
 func (c *Client) forwardRememberedDevice(ctx context.Context) {

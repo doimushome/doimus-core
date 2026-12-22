@@ -22,6 +22,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/scrypt"
 
 	"gopkg.in/yaml.v3"
@@ -164,6 +166,16 @@ func writeArchive(tw *tar.Writer, dbPath, configPath, version string, snapshot f
 
 	if err := snapshot(tmpPath); err != nil {
 		return fmt.Errorf("snapshot database: %w", err)
+	}
+	if mode == "migration" {
+		// A migration archive carries the database encryption key, so leaving
+		// the relay credential in it would let whoever restores it send
+		// notifications under the original hub's identity. Keep the stable
+		// recovery secret so a legitimate restored hub can move the token, but
+		// drop the enrolled identity and require a fresh enrollment.
+		if err := clearPushRelayIdentity(tmpPath); err != nil {
+			return fmt.Errorf("clear push relay identity from migration snapshot: %w", err)
+		}
 	}
 	if err := writeFile(tw, ArchiveDataDB, tmpPath); err != nil {
 		return err
@@ -426,6 +438,14 @@ func restoreFromTar(tr *tar.Reader, dbPath, configPath, installDir, pluginDataDi
 	}
 	if err := dbTemp.Close(); err != nil {
 		return "", fmt.Errorf("close temporary database: %w", err)
+	}
+	if configBytes != nil && archiveCarriesServerSecret(configBytes) {
+		// Older migration archives predate the write-time scrub above. A
+		// restored hub must not inherit the original's relay identity: disable
+		// push and let the next enable enroll as its own hub id.
+		if err := clearPushRelayIdentity(dbTemp.Name()); err != nil {
+			return "", fmt.Errorf("clear push relay identity: %w", err)
+		}
 	}
 
 	var merged []byte
@@ -936,6 +956,55 @@ const (
 	// stays signed in and the PIN on disk still matches the hash.
 	inheritSecrets
 )
+
+// archiveCarriesServerSecret reports whether the archived config keeps the
+// database encryption secret, i.e. whether this is a migration archive whose
+// encrypted hub_config rows will be usable on another hub.
+func archiveCarriesServerSecret(raw []byte) bool {
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	server, _ := doc["server"].(map[string]any)
+	secret, _ := server["secret"].(string)
+	return strings.TrimSpace(secret) != ""
+}
+
+// clearPushRelayIdentity removes the enrolled relay identity from a database
+// snapshot while leaving the recovery secret, preferences and custom rules in
+// place. The absent enabled key defaults push to off.
+func clearPushRelayIdentity(dbPath string) error {
+	f, err := os.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	var magic [16]byte
+	_, readErr := io.ReadFull(f, magic[:])
+	_ = f.Close()
+	if readErr != nil || string(magic[:]) != "SQLite format 3\x00" {
+		// Synthetic/test fixtures and non-SQLite archives have no hub_config.
+		return nil
+	}
+
+	db, err := sql.Open("sqlite3", dbPath+"?_busy_timeout=5000&_journal_mode=DELETE")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	var tables int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='hub_config'`).Scan(&tables); err != nil {
+		return fmt.Errorf("inspect hub_config: %w", err)
+	}
+	if tables == 0 {
+		return nil
+	}
+	if _, err := db.Exec(`DELETE FROM hub_config WHERE key IN ('push_relay_enabled','push_relay_hub_id','push_relay_private_key')`); err != nil {
+		return fmt.Errorf("delete push relay identity: %w", err)
+	}
+	return nil
+}
 
 // mergeConfig applies the secret handling for the given mode to a config.yaml
 // byte slice and returns the merged document.

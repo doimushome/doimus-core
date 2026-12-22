@@ -137,6 +137,91 @@ func TestRegisterDeviceSignsTheRequest(t *testing.T) {
 	}
 }
 
+func TestUnregisterDeviceSignsTheRequest(t *testing.T) {
+	privateKey := testPrivateKey(t)
+	rawKey, _ := base64.RawURLEncoding.DecodeString(privateKey)
+	publicKey := ed25519.PrivateKey(rawKey).Public().(ed25519.PublicKey)
+
+	var gotHubID, gotTimestamp, gotSignature string
+	var body map[string]string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/unregister" {
+			t.Errorf("path: got %q want /v1/unregister", r.URL.Path)
+		}
+		gotHubID = r.Header.Get("X-Hub-Id")
+		gotTimestamp = r.Header.Get("X-Timestamp")
+		gotSignature = r.Header.Get("X-Signature")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+
+		sig, err := base64.RawURLEncoding.DecodeString(gotSignature)
+		if err != nil {
+			t.Errorf("signature is not base64url: %v", err)
+		}
+		digest := sha256.Sum256(raw)
+		message := gotTimestamp + "." + r.Method + "." + r.URL.Path + "." + hex.EncodeToString(digest[:])
+		if !ed25519.Verify(publicKey, []byte(message), sig) {
+			t.Errorf("signature does not verify for message %q", message)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	c := newTestClient(t)
+	if err := c.Configure(Config{Enabled: true, RelayURL: server.URL, HubID: "hub-1", PrivateKey: privateKey}); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+
+	if err := c.UnregisterDevice(context.Background(), "device-token", "ios"); err != nil {
+		t.Fatalf("unregister: %v", err)
+	}
+
+	if gotHubID != "hub-1" {
+		t.Errorf("x-hub-id: got %q want %q", gotHubID, "hub-1")
+	}
+	if gotSignature == "" {
+		t.Error("x-signature header missing")
+	}
+	if body["token"] != "device-token" || body["platform"] != "ios" {
+		t.Errorf("body: got %+v", body)
+	}
+}
+
+func TestUnregisterDeviceDropsRememberedTokenWhenUnenrolled(t *testing.T) {
+	var registrations []map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/enroll":
+			_ = json.NewEncoder(w).Encode(map[string]string{"hub_id": "hub-1"})
+		case "/v1/register":
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]string
+			_ = json.Unmarshal(raw, &body)
+			registrations = append(registrations, body)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	c := newTestClient(t)
+	if err := c.Configure(Config{Enabled: true, RelayURL: server.URL}); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	if err := c.RegisterDevice(context.Background(), "token", "ios"); err != nil {
+		t.Fatalf("register before enrollment: %v", err)
+	}
+	if err := c.UnregisterDevice(context.Background(), "token", "ios"); err != nil {
+		t.Fatalf("unregister before enrollment: %v", err)
+	}
+	if err := c.Enroll(context.Background()); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	if len(registrations) != 0 {
+		t.Fatalf("disconnected token was replayed on enrollment: %+v", registrations)
+	}
+}
+
 func TestRegisterDeviceIsRememberedUntilEnrollment(t *testing.T) {
 	var registrations []map[string]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

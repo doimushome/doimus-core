@@ -7,6 +7,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -543,6 +544,117 @@ func TestMigrationRoundTripAdoptsEncryptionSecretKeepsSession(t *testing.T) {
 	if m["timezone"] != "UTC" {
 		t.Fatalf("archived config not applied: %v", m["timezone"])
 	}
+}
+
+func writePushHubDB(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("open test hub db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE hub_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create hub_config: %v", err)
+	}
+	rows := map[string]string{
+		"push_relay_enabled":         "true",
+		"push_relay_hub_id":          "hub-original",
+		"push_relay_private_key":     "private-key",
+		"push_relay_recovery_secret": "recovery-secret",
+		"push_relay_prefs":           `{"away_only":true}`,
+		"push_relay_rules":           `[]`,
+	}
+	for key, value := range rows {
+		if _, err := db.Exec(`INSERT INTO hub_config (key, value) VALUES (?, ?)`, key, value); err != nil {
+			t.Fatalf("insert hub_config %s: %v", key, err)
+		}
+	}
+}
+
+func hubConfigValue(t *testing.T, path, key string) (string, bool) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open restored hub db: %v", err)
+	}
+	defer db.Close()
+	var value string
+	err = db.QueryRow(`SELECT value FROM hub_config WHERE key = ?`, key).Scan(&value)
+	if err == sql.ErrNoRows {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("query hub_config %s: %v", key, err)
+	}
+	return value, true
+}
+
+func assertPushRelayIdentityCleared(t *testing.T, dbPath string) {
+	t.Helper()
+	for _, key := range []string{"push_relay_enabled", "push_relay_hub_id", "push_relay_private_key"} {
+		if _, ok := hubConfigValue(t, dbPath, key); ok {
+			t.Errorf("restored database still carries %s", key)
+		}
+	}
+	for _, key := range []string{"push_relay_recovery_secret", "push_relay_prefs", "push_relay_rules"} {
+		if _, ok := hubConfigValue(t, dbPath, key); !ok {
+			t.Errorf("restored database lost %s; want recovery/prefs/rules preserved", key)
+		}
+	}
+}
+
+func TestMigrationArchiveStripsPushRelayIdentity(t *testing.T) {
+	srcDir := t.TempDir()
+	srcDB := filepath.Join(srcDir, "doimus.db")
+	writePushHubDB(t, srcDB)
+	srcCfg := filepath.Join(srcDir, "config.yaml")
+	if err := os.WriteFile(srcCfg, []byte("server:\n  port: 8765\n  secret: old-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	err := Write(&buf, srcDB, srcCfg, "1.2.3", func(dst string) error {
+		raw, err := os.ReadFile(srcDB)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, raw, 0o600)
+	}, "migration", "passphrase123", "", "")
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	if _, err := Restore(&buf, dbPath, filepath.Join(dir, "config.yaml"), "passphrase123", "", ""); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	assertPushRelayIdentityCleared(t, dbPath)
+}
+
+func TestRestoreScrubsLegacyMigrationPushRelayIdentity(t *testing.T) {
+	srcDir := t.TempDir()
+	srcDB := filepath.Join(srcDir, "doimus.db")
+	writePushHubDB(t, srcDB)
+	dbBytes, err := os.ReadFile(srcDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = writeBytes(tw, ArchiveConfig, []byte("server:\n  port: 8765\n  secret: old-secret\n"))
+	_ = writeBytes(tw, ArchiveDataDB, dbBytes)
+	_ = tw.Close()
+	_ = gz.Close()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "doimus.db")
+	if _, err := Restore(&buf, dbPath, filepath.Join(dir, "config.yaml"), "", "", ""); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	assertPushRelayIdentityCleared(t, dbPath)
 }
 
 func TestRestoreLegacyEncryptedArchive(t *testing.T) {

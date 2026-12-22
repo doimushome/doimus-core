@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-"log/slog"
+	"log/slog"
 
 	"github.com/doimus/backend/internal/pushrelay"
 	"github.com/gofiber/fiber/v2"
@@ -108,6 +108,33 @@ func (h *pushHandler) registerPushToken(c *fiber.Ctx) error {
 
 	status := h.relay.Status()
 	return ok(c, fiber.Map{"status": "ok", "forwarded": status.Enabled && status.Enrolled})
+}
+
+// unregisterPushToken removes a device token from the relay. It is called when
+// the app disconnects from this hub, so the old hub can no longer notify a
+// phone that has moved on, and the token is free for a different hub to own.
+//
+// POST /api/v1/push/unregister
+func (h *pushHandler) unregisterPushToken(c *fiber.Ctx) error {
+	var body struct {
+		Token    string `json:"token"`
+		Platform string `json:"platform"`
+	}
+	if err := c.BodyParser(&body); err != nil {
+		return badRequest(c, "invalid request body")
+	}
+	if body.Token == "" {
+		return badRequest(c, "token is required")
+	}
+	if body.Platform == "" {
+		return badRequest(c, "platform is required")
+	}
+
+	if err := h.relay.UnregisterDevice(context.Background(), body.Token, body.Platform); err != nil {
+		return serverError(c, h.log, err)
+	}
+
+	return ok(c, fiber.Map{"status": "ok"})
 }
 
 // sendPush delivers a notification immediately, for automations and for manual
