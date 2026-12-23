@@ -1669,20 +1669,9 @@ func (m *Manager) cleanupDevices(threshold time.Time) {
 		// grace window: a device still receiving updates is not dropped, even
 		// if the plugin has not re-registered it yet.
 		if !threshold.IsZero() && device.UpdatedAt.Before(threshold) && !m.seenInSession(device.ID) {
-			m.log.Warn("removing stale device not re-registered on restart",
-				"device_id", device.ID,
-				"device_name", device.Name,
-				"plugin_id", device.PluginID,
-				"updated_at", device.UpdatedAt,
-			)
-			if err := m.reg.Delete(device.ID); err != nil {
-				m.log.Warn("failed to delete stale device", "id", device.ID, "error", err)
-				continue
+			if m.deleteStaleDevice(device, "removing stale device not re-registered on restart") {
+				staleCount++
 			}
-			m.rememberRemovedRoom(device)
-			m.forgetDeviceState(device.ID)
-			staleCount++
-			m.hub.Broadcast("device_removed", fiber.Map{"id": device.ID})
 		}
 	}
 	if orphanedCount > 0 {
@@ -2416,20 +2405,9 @@ func (m *Manager) sweepPluginStaleDevices(pluginID string, updateStartedAt time.
 		if !device.UpdatedAt.Before(updateStartedAt) || m.seenInSession(device.ID) {
 			continue
 		}
-		m.log.Warn("removing stale device not re-registered after plugin update",
-			"device_id", device.ID,
-			"device_name", device.Name,
-			"plugin_id", pluginID,
-			"updated_at", device.UpdatedAt,
-		)
-		if err := m.reg.Delete(device.ID); err != nil {
-			m.log.Warn("failed to delete stale device", "id", device.ID, "error", err)
-			continue
+		if m.deleteStaleDevice(device, "removing stale device not re-registered after plugin update") {
+			removed++
 		}
-		m.rememberRemovedRoom(device)
-		m.forgetDeviceState(device.ID)
-		removed++
-		m.hub.Broadcast("device_removed", fiber.Map{"id": device.ID})
 	}
 	if removed > 0 {
 		m.log.Info("cleaned up stale devices after plugin update",
@@ -2437,6 +2415,26 @@ func (m *Manager) sweepPluginStaleDevices(pluginID string, updateStartedAt time.
 			"count", removed,
 		)
 	}
+}
+
+// deleteStaleDevice removes a device its owning plugin no longer reports,
+// keeping its room assignment for a late re-registration. Returns whether the
+// row was deleted.
+func (m *Manager) deleteStaleDevice(device *registry.Device, reason string) bool {
+	m.log.Warn(reason,
+		"device_id", device.ID,
+		"device_name", device.Name,
+		"plugin_id", device.PluginID,
+		"updated_at", device.UpdatedAt,
+	)
+	if err := m.reg.Delete(device.ID); err != nil {
+		m.log.Warn("failed to delete stale device", "id", device.ID, "error", err)
+		return false
+	}
+	m.rememberRemovedRoom(device)
+	m.forgetDeviceState(device.ID)
+	m.hub.Broadcast("device_removed", fiber.Map{"id": device.ID})
+	return true
 }
 
 // runtimeConfig returns a copy of a plugin's config with the hub's identity
