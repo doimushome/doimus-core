@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+### Fixed
+
+- Plugin updates no longer delete the plugin's devices. The updated version
+  re-registers the same device ids in place, so an update now keeps each
+  device's state, room, timeline, samples and energy history. Only devices the
+  updated plugin never re-registers are still removed, after the registration
+  window, as stale.
+
 ## [0.1.7] - 2026-12-22
 
 ### Added
@@ -207,6 +217,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.0
 [0.1.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.7
 [0.1.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.3
 [0.1.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.2
