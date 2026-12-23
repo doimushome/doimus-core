@@ -353,6 +353,13 @@ func main() {
 			previousOnStateChange(deviceID, state)
 		}
 		pushSvc.HandleStateChange(deviceID, state)
+		// Hub-owned virtual devices (people-at-home, weather) are written straight
+		// into the registry by their subsystems, so subscribed orchestrators would
+		// never see a new value. Plugin-owned changes are already broadcast by the
+		// manager; only forward the hub-owned ones here.
+		if dev, err := reg.GetByID(deviceID); err == nil && dev.PluginID == "" {
+			mgr.BroadcastHubDeviceState(deviceID, state)
+		}
 	})
 
 	// Push device_added to connected apps so devices registered by hub
