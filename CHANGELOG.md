@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+### Fixed
+
+- Plugin orchestrators now receive live state updates for hub-owned virtual
+  devices such as `people-at-home` and the weather sensors, instead of only the
+  startup snapshot, so processors can react to presence and weather changes.
+
 ## [0.2.0] - 2026-12-23
 
 ### Fixed
@@ -217,6 +225,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.1
 [0.2.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.0
 [0.1.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.7
 [0.1.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.3
