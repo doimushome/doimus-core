@@ -2285,8 +2285,15 @@ func (m *Manager) Update(id string) (*Plugin, error) {
 		return nil, fmt.Errorf("plugin %q was removed during update", id)
 	}
 
-	// Start the new version. Only delete old devices if it starts successfully.
+	// Start the new version. Its devices are kept and updated in place by the
+	// registration callback (OnDevice merges an existing same-plugin row), so
+	// the update must not delete them: deleting a device cascades to its
+	// timeline, samples, energy history and any automations referencing it.
+	// Only devices the updated plugin no longer registers are removed, by a
+	// stale sweep that runs once the registration window has passed.
 	if wasEnabled {
+		updateStartedAt := time.Now()
+		m.forgetPluginSessionDevices(id)
 		if err := m.startPlugin(updatedPlugin); err != nil {
 			m.log.Error("start plugin after update failed, rolling back",
 				"plugin_id", id,
@@ -2303,8 +2310,9 @@ func (m *Manager) Update(id string) (*Plugin, error) {
 			}
 			return m.failAndRestart(id, fmt.Errorf("start after update failed: %w", err))
 		}
-		// New version started successfully — now safe to delete old devices.
-		m.deletePluginDevices(id)
+		time.AfterFunc(staleSweepDelay, func() {
+			m.sweepPluginStaleDevices(id, updateStartedAt)
+		})
 	} else {
 		m.setStatus(id, "stopped", "")
 	}
@@ -2373,27 +2381,62 @@ func (m *Manager) rollbackToCommit(pluginDir, commitHash string) error {
 	return nil
 }
 
-// deletePluginDevices removes all devices belonging to a plugin and resets
-// the device count. Called after a successful plugin update or restart.
-//
-// The rows are deleted, but the user's room assignments are not: they live in
-// the device room memory, so the updated plugin's re-registration gets them
-// back through restoreRemovedRoom. Without that, an update silently
-// unassigned every device of the plugin.
-func (m *Manager) deletePluginDevices(id string) {
+// forgetPluginSessionDevices clears the session mention marks for a plugin's
+// current devices. Called before starting an updated plugin version so the
+// post-update sweep can tell which devices the new version re-registered from
+// the ones it dropped.
+func (m *Manager) forgetPluginSessionDevices(pluginID string) {
 	devices := m.reg.GetAll()
-	deleted := 0
+	m.sessionDevicesMu.Lock()
 	for _, d := range devices {
-		if d.PluginID == id {
-			_ = m.reg.Delete(d.ID)
-			m.forgetDeviceState(d.ID)
-			deleted++
+		if d.PluginID == pluginID {
+			delete(m.sessionDevices, d.ID)
 		}
 	}
-	m.log.Debug("deleted plugin devices",
-		"plugin_id", id,
-		"count", deleted,
-	)
+	m.sessionDevicesMu.Unlock()
+}
+
+// sweepPluginStaleDevices removes devices of one plugin that the updated
+// version never re-registered or updated after the update started. Their
+// rows (and thus their timeline, samples, energy history and automations) are
+// deleted only here, after the registration window — devices the plugin still
+// owns keep their row untouched.
+func (m *Manager) sweepPluginStaleDevices(pluginID string, updateStartedAt time.Time) {
+	m.mu.RLock()
+	_, active := m.sandboxes[pluginID]
+	m.mu.RUnlock()
+	if !active {
+		return
+	}
+	removed := 0
+	for _, device := range m.reg.GetAll() {
+		if device.PluginID != pluginID {
+			continue
+		}
+		if !device.UpdatedAt.Before(updateStartedAt) || m.seenInSession(device.ID) {
+			continue
+		}
+		m.log.Warn("removing stale device not re-registered after plugin update",
+			"device_id", device.ID,
+			"device_name", device.Name,
+			"plugin_id", pluginID,
+			"updated_at", device.UpdatedAt,
+		)
+		if err := m.reg.Delete(device.ID); err != nil {
+			m.log.Warn("failed to delete stale device", "id", device.ID, "error", err)
+			continue
+		}
+		m.rememberRemovedRoom(device)
+		m.forgetDeviceState(device.ID)
+		removed++
+		m.hub.Broadcast("device_removed", fiber.Map{"id": device.ID})
+	}
+	if removed > 0 {
+		m.log.Info("cleaned up stale devices after plugin update",
+			"plugin_id", pluginID,
+			"count", removed,
+		)
+	}
 }
 
 // runtimeConfig returns a copy of a plugin's config with the hub's identity

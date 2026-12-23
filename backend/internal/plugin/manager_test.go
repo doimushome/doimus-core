@@ -1539,11 +1539,12 @@ func TestDisabledPluginWarningClearedOnBoot(t *testing.T) {
 	}
 }
 
-// TestPluginUpdateDeleteKeepsRooms pins the root cause of the lost room
-// associations: a plugin update deletes the plugin's device rows, and the
-// updated plugin registers them again with no room of its own. The user's
-// assignment must come back from the persisted room memory, with no time limit.
-func TestPluginUpdateDeleteKeepsRooms(t *testing.T) {
+// A plugin update keeps the plugin's existing devices in place — the updated
+// version re-registers the same ids and the registration callback merges the
+// row — so the device's room, state, timeline, samples and energy history
+// survive. Only devices the updated plugin never re-registers are swept once
+// the registration window passes.
+func TestPluginUpdatePreservesDevicesAndSweepsDroppedOnes(t *testing.T) {
 	hub := &countingHub{}
 	m, reg := newTestManagerForDeviceUpdates(t, hub)
 	m.sandboxes["p"] = &Sandbox{}
@@ -1552,34 +1553,35 @@ func TestPluginUpdateDeleteKeepsRooms(t *testing.T) {
 		if err := reg.Save(&registry.Device{
 			ID: id, Name: "TRV", Type: registry.TypeThermostat,
 			Room: room, PluginID: "p", State: map[string]any{"temperature": 20.0},
+			CreatedAt: time.Now().Add(-time.Minute),
 		}); err != nil {
 			t.Fatalf("save %s: %v", id, err)
 		}
 	}
-
-	// What a plugin update does: the rows go away.
-	m.deletePluginDevices("p")
-	for _, id := range []string{"trv-1", "trv-2"} {
-		if _, err := reg.GetByID(id); err == nil {
-			t.Fatalf("%s should have been deleted by the update", id)
-		}
+	if _, err := reg.UpdateState("trv-1", map[string]any{"temperature": 25.0}); err != nil {
+		t.Fatalf("update state: %v", err)
 	}
 
-	// The updated plugin registers them again, declaring no room.
-	for id, want := range map[string]string{"trv-1": "Kitchen", "trv-2": "Bathroom"} {
-		incoming := &registry.Device{ID: id, Name: "TRV", Type: registry.TypeThermostat,
-			PluginID: "p", State: map[string]any{"temperature": 20.0}}
-		m.restoreRemovedRoom(incoming, "p")
-		if err := reg.Save(incoming); err != nil {
-			t.Fatalf("re-register %s: %v", id, err)
-		}
-		got, err := reg.GetByID(id)
-		if err != nil {
-			t.Fatalf("read %s: %v", id, err)
-		}
-		if got.Room != want {
-			t.Errorf("%s: room after re-registration = %q, want %q", id, got.Room, want)
-		}
+	updateStartedAt := time.Now()
+	m.forgetPluginSessionDevices("p")
+
+	// The updated plugin re-registers only trv-1.
+	m.noteSessionDevice("trv-1")
+	m.sweepPluginStaleDevices("p", updateStartedAt)
+
+	got, err := reg.GetByID("trv-1")
+	if err != nil {
+		t.Fatalf("trv-1 should survive the update: %v", err)
+	}
+	if got.Room != "Kitchen" {
+		t.Errorf("trv-1 room = %q, want Kitchen", got.Room)
+	}
+	entries, err := reg.GetTimeline("trv-1")
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("trv-1 timeline after update = %v (err %v), want preserved entries", entries, err)
+	}
+	if _, err := reg.GetByID("trv-2"); err == nil {
+		t.Fatalf("trv-2 was not re-registered by the updated plugin and should be swept")
 	}
 }
 
