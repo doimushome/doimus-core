@@ -5,6 +5,18 @@ No cloud account and no telemetry — the hub and the app talk directly over you
 
 ---
 
+## See it
+
+[![Doimus — a smart home that works when the internet doesn't](./docs/media/doimus-hero.png)](https://youtu.be/ouP4fs8PHJU)
+
+[Watch the tour on YouTube](https://youtu.be/ouP4fs8PHJU) · [doimus.com](https://doimus.com)
+
+| Every device, one screen | Plugins for your devices |
+|:---:|:---:|
+| ![Doimus home dashboard](./docs/media/doimus-home.png) | ![Doimus plugins](./docs/media/doimus-plugins.png) |
+
+---
+
 ## Architecture
 
 ```
