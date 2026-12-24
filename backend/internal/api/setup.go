@@ -519,6 +519,8 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
           border:1px solid #2a2a33; background:#141419; color:#f5f5f7; margin-bottom:12px; }
   .quiet { margin:18px 0 0; font-size:15px; }
   .quiet a { color:#e11d74; cursor:pointer; text-decoration:underline; }
+  #addressRow { margin:14px 0 0; }
+  #addressLink { color:#e11d74; word-break:break-all; }
   .hint { color:#a1a1aa; font-size:15px; line-height:1.5; margin:12px 0 0; }
   .hint strong { color:#f5f5f7; font-weight:600; }
   #qrimg { width:min(78vw,300px); height:auto; aspect-ratio:1; background:#fff;
@@ -570,6 +572,10 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
     <div class="spinner"></div>
     <p class="hint" style="text-align:center">Waiting for you in {{.AppPhrase}}</p>
     <p class="hint" style="text-align:center">Finish the steps there. Keep this page open.</p>
+    <p id="addressRow" class="hint" style="text-align:center" hidden>
+      <span>Open this address to finish signing in:</span>
+      <a id="addressLink" target="_blank" rel="noopener"></a>
+    </p>
     <div id="stuck" hidden>
       <p class="hint" style="text-align:center">Nothing happened?</p>
       <button id="openAgain" type="button">Open {{.AppPhrase}} again</button>
@@ -638,6 +644,8 @@ const stuck = document.getElementById('stuck');
 const doneBody = document.getElementById('doneBody');
 const failTitle = document.getElementById('failTitle');
 const failBody = document.getElementById('failBody');
+const addressRow = document.getElementById('addressRow');
+const addressLink = document.getElementById('addressLink');
 
 let poll = null;
 let pollInFlight = false;
@@ -697,6 +705,24 @@ function showQr() {
   show('qr');
 }
 
+function isHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+function clearAddressLink() {
+  if (!addressRow || !addressLink) return;
+  addressRow.hidden = true;
+  addressLink.removeAttribute('href');
+  addressLink.textContent = '';
+}
+
+function showAddressLink(url) {
+  if (!addressRow || !addressLink) return;
+  addressLink.href = url;
+  addressLink.textContent = url;
+  addressRow.hidden = false;
+}
+
 function showStart() {
   show('start');
   if (openBtn) openBtn.disabled = false;
@@ -734,6 +760,11 @@ async function pollStatus() {
   pollInFlight = false;
   if (!st) return;
   if (st.qr) payload = st.qr;
+  // A device/browser authorization flow hands the user a URL (e.g. tado's
+  // device page) rather than waiting in a vendor app. Show it as a tappable
+  // link on the waiting screen; link-app QR payloads ("<scheme>--<path>") are
+  // not URLs and keep the existing QR path.
+  if (isHttpUrl(st.qr)) showAddressLink(st.qr);
   if (st.state === 'linked') { showDone(st.deviceCount || 0); return; }
   if (st.state === 'timeout') {
     showFailed('This code has timed out', 'Nothing changed in your account. Please try again.');
@@ -747,6 +778,7 @@ async function pollStatus() {
 async function start(params, onSuccess) {
   payload = null;
   qrLoaded = false;
+  clearAddressLink();
   if (qrImg) qrImg.removeAttribute('src');
   try {
     const res = await call(START, params);
@@ -800,6 +832,7 @@ function formValues(formEl) {
   return out;
 }
 function loginDone() {
+  show('waiting');
   if (!poll) poll = setInterval(pollStatus, 2000);
   pollStatus();
 }

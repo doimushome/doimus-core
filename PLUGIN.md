@@ -948,6 +948,7 @@ Keywords fall into three groups: **hub-enforced** (`type`, `required`, `minimum`
 | `string` with `oneOf`/`enum` | `ExposedDropdownMenuBox` (dropdown) |
 | `oauth_url` | Authenticate button (hub-brokered OAuth) |
 | `web_auth_capture` | Browser sign-in button that fills the target config values |
+| `web_login` | Credential sign-in form the hub hosts (see §3.2) |
 | No schema present | Flat key-value text inputs, behind "Advanced" |
 
 ### 3.2 Keys that keep the setup form small and safe
@@ -959,6 +960,16 @@ Keywords fall into three groups: **hub-enforced** (`type`, `required`, `minimum`
 | `"showWhen": {"field": "...", "equals"\|"notEquals"\|"in"\|"notIn": ...}` | Declarative visibility, evaluated by **both** the app and the hub. The legacy `condition.functionBody` is evaluated by neither and is rejected by the linter, so `required` is never enforced on those fields. |
 | `"discover": {"action": "...", "params": {...}, "valueKey": "ip", "labelKey": "name", "hint": "..."}` | The app renders a "Scan" button that calls `POST /api/v1/plugins/:id/action` and offers the returned `{"candidates":[{"name","ip"}]}` as a pick list which fills the field. Manual entry remains available. |
 | `"helpUrl": "https://..."` | Renders a "Where do I find this?" link. Prefer it to a paragraph of `description`. |
+
+A `web_login` field declares `action`, `statusAction`, optional `codeAction`, at least one
+`fields` entry (`name`, `label`, `type`, `placeholder`, `autocomplete`) and optional `title`,
+`description`, `buttonLabel`, `doneLabel` and `submitLabel`. The hub renders a credential
+form on its setup page: a start result of `{"ok":false,"needsCode":true,"message":"…"}`
+reveals the two-step code form (posting `{"code":"…"}` to `codeAction`), and the page polls
+`statusAction` until `{"state":"linked","deviceCount":N}`. A flow that continues on a vendor
+browser page (OAuth device authorization) can return the address in `qr` — when it is an
+`https://` URL the page shows it as a tappable link while it waits; non-URL `qr` payloads
+keep the app-link QR flow.
 
 The `doimus` block of `package.json` additionally supports
 `"test_action": "<action>"`, which names the action behind

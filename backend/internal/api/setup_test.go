@@ -391,6 +391,36 @@ func TestRenderSetupPageButtonSpinnerAndCodeSpacing(t *testing.T) {
 
 // ─── ?action= flow binding ───────────────────────────────────────────
 
+// A credential form whose flow finishes on a browser page (an OAuth
+// device-authorization page, for example) must show the user a tappable link
+// while it waits — not leave them on the form with no way to continue.
+func TestRenderSetupPageShowsDeviceLinkInFormWait(t *testing.T) {
+	page, err := renderSetupPage(setupPageData{
+		Title:        "tado",
+		Token:        "tok",
+		StartAction:  "tado.login",
+		StatusAction: "tado.status",
+		Fields:       []plugin.SetupField{{Name: "email", Type: "text"}},
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for _, want := range []string{
+		`id="addressRow"`,
+		`id="addressLink"`,
+		`target="_blank"`,
+		`function isHttpUrl(value)`,
+		`function showAddressLink(url)`,
+		`clearAddressLink()`,
+		`if (isHttpUrl(st.qr)) showAddressLink(st.qr);`,
+		"function loginDone() {\n  show('waiting');",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("setup page is missing form-flow device link behaviour %q", want)
+		}
+	}
+}
+
 // registerLinkPlugin installs a local plugin the way the tuya one
 // declares itself: two manifest link actions and a setup block whose
 // default pair is the app-link flow. Returns the registered plugin id.
