@@ -1,5 +1,39 @@
 [
   {
+    "id": "doimus-access-watch",
+    "repository": "https://github.com/doimushome/doimus-access-watch",
+    "display_name": "Access Watch",
+    "description": "Access awareness for locks, doors, garage and doorbells: unlocked-lock and open-door alerts while away or at night, away entry events and optional auto-lock.",
+    "category": "Security",
+    "icon": "🔐",
+    "tags": [
+      "locks",
+      "doors",
+      "garage",
+      "doorbell",
+      "security",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-adaptive-covers",
+    "repository": "https://github.com/doimushome/doimus-adaptive-covers",
+    "display_name": "Adaptive Covers",
+    "description": "Solar shading, passive solar gain, night closure and away privacy for blinds and shutters, driven by sun position, forecast and room temperature.",
+    "category": "Climate",
+    "icon": "🪟",
+    "tags": [
+      "blinds",
+      "covers",
+      "shading",
+      "climate",
+      "orchestrator",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-adaptive-lighting",
     "repository": "https://github.com/doimushome/doimus-adaptive-lighting",
     "display_name": "Adaptive Lighting",
@@ -200,7 +234,7 @@
     "id": "doimus-charge-planner",
     "repository": "https://github.com/doimushome/doimus-charge-planner",
     "display_name": "Charge Planner",
-    "description": "Referred to evcc as a starting reference and extended for Doimus: plans EV charging on solar surplus from the hub forecast, with EV SoC target handling and manual-override pause. Read-only and local intelligence.",
+    "description": "Referred to evcc as a starting reference and extended for Doimus: plans EV charging on solar surplus or charges to a target by a departure time using cheap hours, with EV SoC target handling and manual-override pause. Local intelligence.",
     "category": "Energy",
     "icon": "☀️",
     "tags": [
@@ -208,6 +242,23 @@
       "ev",
       "solar",
       "charger",
+      "orchestrator",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-cleaning-planner",
+    "repository": "https://github.com/doimushome/doimus-cleaning-planner",
+    "display_name": "Cleaning Planner",
+    "description": "Runs robot vacuums while nobody is home inside cleaning hours, pauses on arrival and resumes on the next empty window, with daily cap and battery guard.",
+    "category": "Appliances",
+    "icon": "🧹",
+    "tags": [
+      "vacuum",
+      "cleaning",
+      "presence",
+      "schedule",
       "orchestrator",
       "intelligence"
     ],
@@ -307,6 +358,38 @@
     "license": "MIT"
   },
   {
+    "id": "doimus-device-health",
+    "repository": "https://github.com/doimushome/doimus-device-health",
+    "display_name": "Device Health",
+    "description": "Offline devices with duration, weak wireless signal and a plain-language status card; ignores short blips and presence-feeder RSSI.",
+    "category": "Utility",
+    "icon": "📡",
+    "tags": [
+      "devices",
+      "health",
+      "connectivity",
+      "signal",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-energy-advisor",
+    "repository": "https://github.com/doimushome/doimus-energy-advisor",
+    "display_name": "Energy Advisor",
+    "description": "Billing-period energy cost and forecast with budget status, solar self-consumption and today's top consuming device.",
+    "category": "Energy",
+    "icon": "📊",
+    "tags": [
+      "energy",
+      "budget",
+      "forecast",
+      "solar",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-energy-optimizer",
     "repository": "https://github.com/doimushome/doimus-energy-optimizer",
     "display_name": "Energy Optimizer",
@@ -365,6 +448,23 @@
       "charger",
       "energy",
       "soc"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-garden",
+    "repository": "https://github.com/doimushome/doimus-garden",
+    "display_name": "Garden",
+    "description": "Soil-moisture driven garden irrigation with rain skip, frost guard, soak cycles, daily limits and manual-override pause.",
+    "category": "Utility",
+    "icon": "🌱",
+    "tags": [
+      "garden",
+      "irrigation",
+      "soil",
+      "weather",
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -772,6 +872,22 @@
       "appliance",
       "power",
       "sensor"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-water-watch",
+    "repository": "https://github.com/doimushome/doimus-water-watch",
+    "display_name": "Water Watch",
+    "description": "Local water-leak and freeze intelligence: confirms leaks, closes a selected water valve and warns on pipe freeze or a failing heating system.",
+    "category": "Utility",
+    "icon": "💧",
+    "tags": [
+      "water",
+      "leak",
+      "freeze",
+      "valve",
+      "intelligence"
     ],
     "license": "MIT"
   },
