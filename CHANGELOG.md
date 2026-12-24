@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-24
+
+### Added
+
+- A `web_login` setup field can now finish on a vendor web page: when its status
+  action returns an `http(s)` address in `qr` (for example an OAuth
+  device-authorization page), the hosted setup page shows it as a tappable link
+  while it waits. Submitting the credential form now also moves to the waiting
+  view, and a new start clears the previous address. Non-URL QR payloads keep
+  the existing app-link QR flow.
+
 ## [0.2.3] - 2026-12-24
 
 ### Fixed
@@ -255,6 +266,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.4
 [0.2.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.3
 [0.2.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.2
 [0.2.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.1
