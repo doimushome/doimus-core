@@ -2087,7 +2087,7 @@ func (m *Manager) Install(packageName, repository string, cfg map[string]any) (*
 // the sandbox. It returns the updated Plugin on success. "Latest" means the
 // remote default-branch HEAD: a push to that branch is the release, so there
 // is no version argument to target.
-func (m *Manager) Update(id string) (*Plugin, error) {
+func (m *Manager) Update(id string) (updated *Plugin, err error) {
 	m.mu.RLock()
 	p, ok := m.plugins[id]
 	if !ok || p == nil {
@@ -2139,6 +2139,20 @@ func (m *Manager) Update(id string) (*Plugin, error) {
 	m.mu.Unlock()
 
 	m.setStatus(id, "installing", "")
+
+	// Early-return paths must not leave the plugin stuck at "installing".
+	defer func() {
+		if err == nil {
+			return
+		}
+		m.mu.RLock()
+		cur := m.plugins[id]
+		stuck := cur != nil && cur.Status == "installing"
+		m.mu.RUnlock()
+		if stuck {
+			m.setStatus(id, "error", err.Error())
+		}
+	}()
 
 	m.hub.Broadcast("plugin_log", map[string]string{
 		"plugin_id": id,

@@ -314,7 +314,8 @@ func (h *pluginsHandler) setPluginEnabled(c *fiber.Ctx, enabled bool) error {
 // moves the plugin to its repository's default-branch HEAD.
 // PUT /api/v1/plugins/:id/update
 func (h *pluginsHandler) updatePlugin(c *fiber.Ctx) error {
-	id := c.Params("id")
+	// c.Params() points into the recycled request buffer; the update goroutine outlives it.
+	id := strings.Clone(c.Params("id"))
 
 	h.log.Info("plugin update requested",
 		"plugin_id", id,

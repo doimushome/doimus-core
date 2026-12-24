@@ -1830,3 +1830,26 @@ func TestForgetDeviceStateClearsCache(t *testing.T) {
 		t.Fatalf("expected 2 broadcasts after forget; got %d", got)
 	}
 }
+
+func TestUpdate_FailureDoesNotLeavePluginInstalling(t *testing.T) {
+	const pluginID = "stuck-update-plugin"
+	m := testManagerWithInstallDir(t, t.TempDir())
+
+	row := registry.PluginRow{ID: pluginID, PackageName: "doimus-test", DisplayName: "Test Plugin", Version: "1.0.0", Status: "stopped", Config: "{}", CreatedAt: time.Now()}
+	if err := m.store.SavePluginRow(row); err != nil {
+		t.Fatalf("SavePluginRow: %v", err)
+	}
+	m.plugins[pluginID] = &Plugin{ID: pluginID, PackageName: row.PackageName, Status: row.Status}
+
+	if _, err := m.Update(pluginID); err == nil {
+		t.Fatal("expected Update to fail when the plugin directory is missing")
+	}
+	if got := m.plugins[pluginID].Status; got != "error" {
+		t.Fatalf("in-memory status = %q, want error", got)
+	}
+	if updated, err := m.store.GetPluginRow(pluginID); err != nil {
+		t.Fatalf("GetPluginRow: %v", err)
+	} else if updated.Status != "error" {
+		t.Fatalf("stored status = %q, want error", updated.Status)
+	}
+}
