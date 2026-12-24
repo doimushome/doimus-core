@@ -10,7 +10,8 @@
       "lighting",
       "circadian",
       "adaptive-lighting",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -25,7 +26,41 @@
       "climate",
       "thermostat",
       "rooms",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-adaptive-water-heater",
+    "repository": "https://github.com/doimushome/doimus-adaptive-water-heater",
+    "display_name": "Adaptive Water Heater",
+    "description": "Weather-aware water-heater optimisation: ties the hot-water target to the outside temperature, picks the cheapest heating mode and respects hand changes. Runs locally over any water heater that exposes its own controls.",
+    "category": "Climate",
+    "icon": "💧",
+    "tags": [
+      "climate",
+      "water-heater",
+      "heating",
+      "orchestrator",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-air-quality",
+    "repository": "https://github.com/doimushome/doimus-air-quality",
+    "display_name": "Air Quality",
+    "description": "Local air-quality and humidity intelligence: room PM2.5/CO2/humidity view with purifier and humidifier control, hysteresis and a manual-override pause.",
+    "category": "Air Quality",
+    "icon": "🌬️",
+    "tags": [
+      "air",
+      "quality",
+      "humidity",
+      "purifier",
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -54,7 +89,8 @@
       "security",
       "alarm",
       "sensors",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
     ],
     "license": "Apache-2.0"
   },
@@ -112,7 +148,8 @@
       "battery",
       "maintenance",
       "sensor",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -171,7 +208,25 @@
       "ev",
       "solar",
       "charger",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-climate-planner",
+    "repository": "https://github.com/doimushome/doimus-climate-planner",
+    "display_name": "Climate Planner",
+    "description": "Forecast-aware climate setpoint planner: mild-weather heating compensation, pre-cooling before a hot peak and free cooling with open windows. Stays read-only when Adaptive Thermostat is present.",
+    "category": "Climate",
+    "icon": "🌤️",
+    "tags": [
+      "climate",
+      "forecast",
+      "thermostat",
+      "weather",
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -220,6 +275,22 @@
     "license": "MIT"
   },
   {
+    "id": "doimus-daily-briefing",
+    "repository": "https://github.com/doimushome/doimus-daily-briefing",
+    "display_name": "Daily Briefing",
+    "description": "Read-only daily home digest: weather, waste collection, presence, energy and the attention items raised by the other intelligence cards.",
+    "category": "Utility",
+    "icon": "📋",
+    "tags": [
+      "briefing",
+      "weather",
+      "energy",
+      "digest",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-daze",
     "repository": "https://github.com/doimushome/doimus-daze",
     "display_name": "Daze",
@@ -232,6 +303,23 @@
       "ev",
       "charger",
       "wallbox"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-energy-optimizer",
+    "repository": "https://github.com/doimushome/doimus-energy-optimizer",
+    "display_name": "Energy Optimizer",
+    "description": "Local flexible-load energy optimizer: runs chosen plugs and appliances on solar surplus or cheap tariff hours, with run time, daily limit and manual-override pause.",
+    "category": "Energy",
+    "icon": "⚡",
+    "tags": [
+      "energy",
+      "solar",
+      "tariff",
+      "plugs",
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -310,6 +398,22 @@
     "license": "MIT"
   },
   {
+    "id": "doimus-house-rhythm",
+    "repository": "https://github.com/doimushome/doimus-house-rhythm",
+    "display_name": "House Rhythm",
+    "description": "Read-only pattern-watch intelligence: learns the home's daily energy, movement and switch-on rhythm and flags open windows, lights left on while away, energy spikes and routines worth automating.",
+    "category": "Utility",
+    "icon": "🏡",
+    "tags": [
+      "insights",
+      "anomaly",
+      "energy",
+      "automation",
+      "intelligence"
+    ],
+    "license": "MIT"
+  },
+  {
     "id": "doimus-hue",
     "repository": "https://github.com/doimushome/doimus-hue",
     "display_name": "Philips Hue",
@@ -351,6 +455,22 @@
       "wifi",
       "presence",
       "occupancy"
+    ],
+    "license": "MIT"
+  },
+  {
+    "id": "doimus-maintenance",
+    "repository": "https://github.com/doimushome/doimus-maintenance",
+    "display_name": "Maintenance",
+    "description": "Local maintenance tracker: filter and consumable life from device state plus user-defined tasks with intervals, due dates and a mark-done action.",
+    "category": "Utility",
+    "icon": "🧰",
+    "tags": [
+      "maintenance",
+      "filters",
+      "reminders",
+      "utility",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -441,7 +561,8 @@
       "energy",
       "power",
       "estimate",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -456,7 +577,8 @@
       "presence",
       "automation",
       "lights",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
@@ -589,7 +711,8 @@
       "comfort",
       "humidity",
       "dew-point",
-      "orchestrator"
+      "orchestrator",
+      "intelligence"
     ],
     "license": "MIT"
   },
