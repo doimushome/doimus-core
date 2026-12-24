@@ -1424,7 +1424,8 @@ func TestCleanupDevicesKeepsDevicesSeenThisSession(t *testing.T) {
 	hub := &countingHub{}
 	m, reg := newTestManagerForDeviceUpdates(t, hub)
 
-	// The plugin is running, so its devices are not orphans.
+	// The plugin is installed and running, so its devices are not orphans.
+	m.plugins["p"] = &Plugin{ID: "p", Enabled: true}
 	m.sandboxes["p"] = &Sandbox{}
 
 	seen := "cam-seen"
@@ -1442,7 +1443,7 @@ func TestCleanupDevicesKeepsDevicesSeenThisSession(t *testing.T) {
 	}
 
 	// The plugin mentioned one of them this session.
-	m.noteSessionDevice(seen)
+	m.noteSessionDevice("p", seen)
 
 	// A threshold in the future makes every device look old by age, so the
 	// session set is the only thing that can save the one that was seen.
@@ -1466,7 +1467,11 @@ func TestCleanupDevicesKeepsDevicesSeenThisSession(t *testing.T) {
 func TestStaleSweepRestoresRoomOnLateRegistration(t *testing.T) {
 	hub := &countingHub{}
 	m, reg := newTestManagerForDeviceUpdates(t, hub)
+	m.plugins["p"] = &Plugin{ID: "p", Enabled: true}
 	m.sandboxes["p"] = &Sandbox{}
+	// The plugin is alive this session (it mentioned a device), so its other
+	// devices are eligible for the stale sweep.
+	m.noteSessionDevice("p", "trv-alive")
 
 	cases := []struct {
 		id, room, registeringPlugin, wantRoom string
@@ -1547,6 +1552,7 @@ func TestDisabledPluginWarningClearedOnBoot(t *testing.T) {
 func TestPluginUpdatePreservesDevicesAndSweepsDroppedOnes(t *testing.T) {
 	hub := &countingHub{}
 	m, reg := newTestManagerForDeviceUpdates(t, hub)
+	m.plugins["p"] = &Plugin{ID: "p", Enabled: true}
 	m.sandboxes["p"] = &Sandbox{}
 
 	for id, room := range map[string]string{"trv-1": "Kitchen", "trv-2": "Bathroom"} {
@@ -1566,7 +1572,7 @@ func TestPluginUpdatePreservesDevicesAndSweepsDroppedOnes(t *testing.T) {
 	m.forgetPluginSessionDevices("p")
 
 	// The updated plugin re-registers only trv-1.
-	m.noteSessionDevice("trv-1")
+	m.noteSessionDevice("p", "trv-1")
 	m.sweepPluginStaleDevices("p", updateStartedAt)
 
 	got, err := reg.GetByID("trv-1")
@@ -1590,6 +1596,8 @@ func TestPluginUpdatePreservesDevicesAndSweepsDroppedOnes(t *testing.T) {
 func TestRoomMemoryNotRestoredForAnotherPlugin(t *testing.T) {
 	hub := &countingHub{}
 	m, reg := newTestManagerForDeviceUpdates(t, hub)
+	// The device's original owner is still installed, so its room belongs to it.
+	m.plugins["p"] = &Plugin{ID: "p", Enabled: true}
 	if err := reg.Save(&registry.Device{
 		ID: "shared-id", Name: "TRV", Type: registry.TypeThermostat,
 		Room: "Kitchen", PluginID: "p", State: map[string]any{"temperature": 20.0},
@@ -1851,5 +1859,178 @@ func TestUpdate_FailureDoesNotLeavePluginInstalling(t *testing.T) {
 		t.Fatalf("GetPluginRow: %v", err)
 	} else if updated.Status != "error" {
 		t.Fatalf("stored status = %q, want error", updated.Status)
+	}
+}
+
+// A disabled, stopped or erroring plugin still owns its devices: without a
+// running sandbox the boot cleanup used to treat every one of them as an
+// orphan and delete them, cascading away their timeline, samples, energy
+// history and automations just because the plugin was not up. Only a device
+// whose plugin record is gone (uninstalled) is an orphan.
+func TestCleanupDevicesKeepsDevicesOfStoppedPlugin(t *testing.T) {
+	hub := &countingHub{}
+	m, reg := newTestManagerForDeviceUpdates(t, hub)
+
+	// Installed but disabled: no sandbox entry.
+	m.plugins["tuya"] = &Plugin{ID: "tuya", PackageName: "doimus-tuya", Enabled: false}
+	// "gone" is not installed at all — its device is a real orphan.
+
+	for id, pluginID := range map[string]string{
+		"trv-disabled":      "tuya",
+		"dropped-by-orphan": "gone",
+	} {
+		if err := reg.Save(&registry.Device{
+			ID: id, Name: id, Type: registry.TypeSwitch, PluginID: pluginID,
+			State: map[string]any{},
+		}); err != nil {
+			t.Fatalf("save %s: %v", id, err)
+		}
+	}
+
+	m.cleanupDevices(time.Time{})
+
+	if _, err := reg.GetByID("trv-disabled"); err != nil {
+		t.Fatalf("a disabled plugin's device must not be deleted as an orphan: %v", err)
+	}
+	if _, err := reg.GetByID("dropped-by-orphan"); err == nil {
+		t.Fatal("a device whose plugin is uninstalled must be removed")
+	}
+
+	// The stale sweep (threshold in the future) must leave it alone too: the
+	// disabled plugin never mentioned anything this session.
+	m.cleanupDevices(time.Now().Add(time.Hour))
+	if _, err := reg.GetByID("trv-disabled"); err != nil {
+		t.Fatalf("a disabled plugin's device must survive the stale sweep: %v", err)
+	}
+}
+
+// A plugin that has mentioned no device this session is still discovering (or
+// failing to start) — not dropping its devices. The stale sweep must wait for
+// the plugin to prove it is alive before judging the devices it did not
+// mention.
+func TestCleanupDevicesSkipsStaleSweepForPluginThatHasNotRegistered(t *testing.T) {
+	hub := &countingHub{}
+	m, reg := newTestManagerForDeviceUpdates(t, hub)
+	m.plugins["p"] = &Plugin{ID: "p", Enabled: true}
+	m.sandboxes["p"] = &Sandbox{}
+
+	if err := reg.Save(&registry.Device{
+		ID: "device-1", Name: "One", Type: registry.TypeSwitch,
+		PluginID: "p", State: map[string]any{},
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	// Nothing mentioned yet: the sweep skips the plugin.
+	m.cleanupDevices(time.Now().Add(time.Hour))
+	if _, err := reg.GetByID("device-1"); err != nil {
+		t.Fatalf("must not sweep a plugin that has not registered anything: %v", err)
+	}
+
+	// Once the plugin mentions a device, an unmentioned one is a dropped device.
+	m.noteSessionDevice("p", "some-other-device")
+	m.cleanupDevices(time.Now().Add(time.Hour))
+	if _, err := reg.GetByID("device-1"); err == nil {
+		t.Fatal("a device the now-seen plugin never mentioned should be swept")
+	}
+}
+
+// The post-update sweep waits for the plugin to register something before
+// judging its devices: a slow or broken updated plugin must not lose them.
+func TestSweepPluginStaleDevicesWaitsForFirstRegistration(t *testing.T) {
+	hub := &countingHub{}
+	m, reg := newTestManagerForDeviceUpdates(t, hub)
+	m.plugins["p"] = &Plugin{ID: "p", Enabled: true}
+	m.sandboxes["p"] = &Sandbox{}
+
+	for _, id := range []string{"d-kept", "d-dropped"} {
+		if err := reg.Save(&registry.Device{
+			ID: id, Name: id, Type: registry.TypeSwitch,
+			PluginID: "p", State: map[string]any{},
+			CreatedAt: time.Now().Add(-time.Minute),
+		}); err != nil {
+			t.Fatalf("save %s: %v", id, err)
+		}
+	}
+
+	updateStartedAt := time.Now()
+	m.forgetPluginSessionDevices("p")
+
+	// The updated plugin has not registered anything yet: nothing is swept.
+	m.sweepPluginStaleDevices("p", updateStartedAt)
+	for _, id := range []string{"d-kept", "d-dropped"} {
+		if _, err := reg.GetByID(id); err != nil {
+			t.Fatalf("%s must survive before the plugin registers anything: %v", id, err)
+		}
+	}
+
+	// It registered one device: the other is genuinely dropped and swept.
+	m.noteSessionDevice("p", "d-kept")
+	m.sweepPluginStaleDevices("p", updateStartedAt)
+	if _, err := reg.GetByID("d-kept"); err != nil {
+		t.Fatalf("a re-registered device must survive: %v", err)
+	}
+	if _, err := reg.GetByID("d-dropped"); err == nil {
+		t.Fatal("an unmentioned device must be swept once the plugin has registered")
+	}
+}
+
+// Uninstalling a plugin removes its devices explicitly, while leaving other
+// plugins' devices alone. The room memory outlives the delete so a reinstall
+// gets the user's rooms back.
+func TestRemoveDeletesPluginDevices(t *testing.T) {
+	m := testManagerWithInstallDir(t, t.TempDir())
+	m.plugins["p"] = &Plugin{ID: "p", PackageName: "doimus-test", Enabled: true}
+
+	for _, d := range []*registry.Device{
+		{ID: "d1", Name: "D1", Type: registry.TypeSwitch, PluginID: "p", Room: "Kitchen", State: map[string]any{}},
+		{ID: "d2", Name: "D2", Type: registry.TypeSwitch, PluginID: "q", State: map[string]any{}},
+	} {
+		if err := m.reg.Save(d); err != nil {
+			t.Fatalf("save %s: %v", d.ID, err)
+		}
+	}
+
+	if err := m.Remove("p"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := m.reg.GetByID("d1"); err == nil {
+		t.Fatal("Remove must delete the plugin's devices")
+	}
+	if _, err := m.reg.GetByID("d2"); err != nil {
+		t.Fatalf("another plugin's device must be untouched: %v", err)
+	}
+	room, _, err := m.store.RecalledDeviceRoom("d1")
+	if err != nil || room != "Kitchen" {
+		t.Fatalf("room memory after remove = %q (err %v), want Kitchen", room, err)
+	}
+}
+
+// A reinstall mints a fresh plugin id for the same package. The room belongs
+// to the user and the device id, so the replacement plugin registering the
+// same device id gets the room back — the old owner is no longer installed.
+func TestRoomMemoryRestoredAfterPluginReinstall(t *testing.T) {
+	hub := &countingHub{}
+	m, reg := newTestManagerForDeviceUpdates(t, hub)
+
+	if err := reg.Save(&registry.Device{
+		ID: "dev-reinstall", Name: "TRV", Type: registry.TypeThermostat,
+		Room: "Kitchen", PluginID: "p-old", State: map[string]any{},
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := reg.Delete("dev-reinstall"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	// The new install has a new id; the old plugin row is gone.
+	m.plugins["p-new"] = &Plugin{ID: "p-new", Enabled: true}
+
+	incoming := &registry.Device{
+		ID: "dev-reinstall", Name: "TRV", Type: registry.TypeThermostat, PluginID: "p-new",
+	}
+	m.restoreRemovedRoom(incoming, "p-new")
+	if incoming.Room != "Kitchen" {
+		t.Fatalf("room after reinstall = %q, want Kitchen", incoming.Room)
 	}
 }

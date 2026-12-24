@@ -7,6 +7,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-24
+
+### Fixed
+
+- A device now belongs to its installed plugin, not to a running sandbox.
+  Disabling, stopping or erroring a plugin no longer deletes its devices as
+  orphans; only uninstalling the plugin removes them (explicitly, in `Remove`).
+- Changing a plugin's config (the live-push-failed restart path) no longer
+  deletes all of the plugin's devices before restarting it.
+- The stale-device sweeps (boot and post-update) now run only for a plugin that
+  has mentioned at least one device in the current session, and the post-update
+  sweep retries a few registration windows instead of deleting devices of a
+  plugin that is simply slow to discover — so a plugin's timeline, samples,
+  energy history and automations are not destroyed by its startup timing.
+- Room assignments are restored from `device_room_memory` on every
+  registration (also when the device row still exists with an empty room), and
+  they survive a plugin reinstall, which mints a new plugin id: the old owner is
+  gone, so the replacement plugin gets the user's rooms back.
+
 ## [0.2.2] - 2026-12-23
 
 ### Fixed
@@ -236,6 +255,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.3
 [0.2.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.2
 [0.2.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.1
 [0.2.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.0

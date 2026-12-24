@@ -374,6 +374,7 @@ type Manager struct {
 	// LAN 16s after boot was deleted by the 15s sweep and re-registered a
 	// second later, losing its room assignment and history.
 	sessionDevices   map[string]bool
+	sessionPlugins   map[string]bool
 	sessionDevicesMu sync.Mutex
 
 	// removedRooms holds the room assignments of devices the stale sweep
@@ -794,7 +795,7 @@ func (m *Manager) handleDeviceUpdate(p *Plugin, deviceID string, state map[strin
 	if len(state) == 0 {
 		return
 	}
-	m.noteSessionDevice(deviceID)
+	m.noteSessionDevice(p.ID, deviceID)
 	canonical := canonicalizeState(state)
 	m.lastInboundStateMu.Lock()
 	prev, seen := m.lastInboundState[deviceID]
@@ -1411,6 +1412,7 @@ func (m *Manager) RestartRunning() {
 	// saw, so the stale sweep judges re-registration against this run only.
 	m.sessionDevicesMu.Lock()
 	m.sessionDevices = make(map[string]bool)
+	m.sessionPlugins = make(map[string]bool)
 	m.sessionDevicesMu.Unlock()
 
 	m.mu.RLock()
@@ -1542,18 +1544,24 @@ const staleSweepDelay = 60 * time.Second
 const staleSweepGrace = 5 * time.Minute
 
 // noteSessionDevice records that a plugin mentioned a device in this session,
-// so the stale sweep leaves it alone.
-func (m *Manager) noteSessionDevice(deviceID string) {
-	if deviceID == "" {
-		return
-	}
+// so the stale sweep leaves it alone, and that the plugin itself is alive in
+// this session, so the sweep may judge the devices it did NOT mention.
+func (m *Manager) noteSessionDevice(pluginID, deviceID string) {
 	m.sessionDevicesMu.Lock()
-	// A Manager is also built as a struct literal (tests), where the map
+	// A Manager is also built as a struct literal (tests), where the maps
 	// would otherwise be nil.
 	if m.sessionDevices == nil {
 		m.sessionDevices = make(map[string]bool)
 	}
-	m.sessionDevices[deviceID] = true
+	if m.sessionPlugins == nil {
+		m.sessionPlugins = make(map[string]bool)
+	}
+	if deviceID != "" {
+		m.sessionDevices[deviceID] = true
+	}
+	if pluginID != "" {
+		m.sessionPlugins[pluginID] = true
+	}
 	m.sessionDevicesMu.Unlock()
 }
 
@@ -1561,6 +1569,18 @@ func (m *Manager) noteSessionDevice(deviceID string) {
 func (m *Manager) seenInSession(deviceID string) bool {
 	m.sessionDevicesMu.Lock()
 	seen := m.sessionDevices[deviceID]
+	m.sessionDevicesMu.Unlock()
+	return seen
+}
+
+// pluginSeenInSession reports whether the plugin has mentioned at least one
+// device since the session (or a plugin update) started. A plugin that has not
+// is still discovering: judging its devices as "dropped" would delete every
+// row, its history and its automations because the plugin was slow, broken or
+// disabled — not because the devices are gone.
+func (m *Manager) pluginSeenInSession(pluginID string) bool {
+	m.sessionDevicesMu.Lock()
+	seen := m.sessionPlugins[pluginID]
 	m.sessionDevicesMu.Unlock()
 	return seen
 }
@@ -1610,7 +1630,16 @@ func (m *Manager) restoreRemovedRoom(d *registry.Device, pluginID string) {
 		return
 	}
 	if owner != "" && owner != pluginID {
-		return
+		// A different *installed* plugin must not inherit another plugin's
+		// room while that owner still exists. But a reinstall mints a fresh
+		// plugin id for the same package: with the old owner gone, the room
+		// belongs to the user and the device id, so the replacement restores it.
+		m.mu.RLock()
+		_, ownerInstalled := m.plugins[owner]
+		m.mu.RUnlock()
+		if ownerInstalled {
+			return
+		}
 	}
 	m.log.Info("restoring room from device room memory",
 		"device_id", d.ID,
@@ -1620,16 +1649,21 @@ func (m *Manager) restoreRemovedRoom(d *registry.Device, pluginID string) {
 }
 
 // cleanupDevices performs a single pass over all devices to:
-// 1. Remove orphaned devices (plugin not active)
+// 1. Remove orphaned devices (owning plugin is no longer installed)
 // 2. Clean noise keys from metadata
-// 3. Remove stale devices (active plugin but not re-registered) when threshold is non-zero
+// 3. Remove stale devices (plugin registered this session but dropped the device) when threshold is non-zero
 func (m *Manager) cleanupDevices(threshold time.Time) {
 	allDevices := m.reg.GetAll()
 
+	// A device's owner is the installed plugin record, not whether its sandbox
+	// happens to be running: a disabled, stopped or erroring plugin still owns
+	// its devices, and deleting them here would cascade away their timeline,
+	// samples, energy history and automations just because the plugin is not
+	// up. Only an uninstalled plugin (row gone) orphans its devices.
 	m.mu.RLock()
-	activePluginIDs := make(map[string]bool)
-	for pluginID := range m.sandboxes {
-		activePluginIDs[pluginID] = true
+	installedPluginIDs := make(map[string]bool, len(m.plugins))
+	for pluginID := range m.plugins {
+		installedPluginIDs[pluginID] = true
 	}
 	m.mu.RUnlock()
 
@@ -1651,12 +1685,13 @@ func (m *Manager) cleanupDevices(threshold time.Time) {
 			continue
 		}
 
-		if !activePluginIDs[device.PluginID] {
-			// Orphaned device - delete.
+		if !installedPluginIDs[device.PluginID] {
+			// Orphaned device - its plugin is gone.
 			if err := m.reg.Delete(device.ID); err != nil {
 				m.log.Warn("failed to delete orphaned device", "id", device.ID, "error", err)
 				continue
 			}
+			m.forgetDeviceState(device.ID)
 			orphanedCount++
 			m.hub.Broadcast("device_removed", fiber.Map{"id": device.ID})
 			continue
@@ -1664,11 +1699,15 @@ func (m *Manager) cleanupDevices(threshold time.Time) {
 
 		// Stale device check (only when threshold is set).
 		//
-		// A device is stale when its owning plugin never mentioned it in this
-		// session — that is the plugin dropping it. The age threshold is only a
-		// grace window: a device still receiving updates is not dropped, even
-		// if the plugin has not re-registered it yet.
-		if !threshold.IsZero() && device.UpdatedAt.Before(threshold) && !m.seenInSession(device.ID) {
+		// A device is stale when its owning plugin mentioned other devices in
+		// this session but not this one — that is the plugin dropping it. A
+		// plugin that has mentioned nothing at all is still discovering (or is
+		// disabled / failing to start): judging it would delete every device it
+		// owns. The age threshold is only a grace window: a device still
+		// receiving updates is not dropped, even if the plugin has not
+		// re-registered it yet.
+		if !threshold.IsZero() && device.UpdatedAt.Before(threshold) &&
+			!m.seenInSession(device.ID) && m.pluginSeenInSession(device.PluginID) {
 			if m.deleteStaleDevice(device, "removing stale device not re-registered on restart") {
 				staleCount++
 			}
@@ -2313,9 +2352,7 @@ func (m *Manager) Update(id string) (updated *Plugin, err error) {
 			}
 			return m.failAndRestart(id, fmt.Errorf("start after update failed: %w", err))
 		}
-		time.AfterFunc(staleSweepDelay, func() {
-			m.sweepPluginStaleDevices(id, updateStartedAt)
-		})
+		m.scheduleUpdateSweep(id, updateStartedAt, 1)
 	} else {
 		m.setStatus(id, "stopped", "")
 	}
@@ -2396,7 +2433,37 @@ func (m *Manager) forgetPluginSessionDevices(pluginID string) {
 			delete(m.sessionDevices, d.ID)
 		}
 	}
+	delete(m.sessionPlugins, pluginID)
 	m.sessionDevicesMu.Unlock()
+}
+
+// staleSweepMaxAttempts bounds how many registration windows the post-update
+// sweep waits for a plugin that has not mentioned a single device yet.
+const staleSweepMaxAttempts = 5
+
+// scheduleUpdateSweep waits one registration window before judging an updated
+// (or reconfigured) plugin's devices. A plugin that has not mentioned a single
+// device by then is still discovering — not dropping its devices — so the
+// sweep waits again instead of deleting rows it may be about to re-register.
+func (m *Manager) scheduleUpdateSweep(pluginID string, updateStartedAt time.Time, attempt int) {
+	time.AfterFunc(staleSweepDelay, func() {
+		m.mu.RLock()
+		_, active := m.sandboxes[pluginID]
+		m.mu.RUnlock()
+		if !active {
+			return
+		}
+		if !m.pluginSeenInSession(pluginID) {
+			if attempt >= staleSweepMaxAttempts {
+				m.log.Info("stale sweep skipped: plugin registered no device after restart",
+					"plugin_id", pluginID)
+				return
+			}
+			m.scheduleUpdateSweep(pluginID, updateStartedAt, attempt+1)
+			return
+		}
+		m.sweepPluginStaleDevices(pluginID, updateStartedAt)
+	})
 }
 
 // sweepPluginStaleDevices removes devices of one plugin that the updated
@@ -2409,6 +2476,14 @@ func (m *Manager) sweepPluginStaleDevices(pluginID string, updateStartedAt time.
 	_, active := m.sandboxes[pluginID]
 	m.mu.RUnlock()
 	if !active {
+		return
+	}
+	// A plugin that has mentioned no device at all has not finished
+	// registering (or failed to start): its silence is not "dropped every
+	// device", and deleting them would cascade away their history.
+	if !m.pluginSeenInSession(pluginID) {
+		m.log.Info("stale sweep deferred: plugin has not registered a device yet",
+			"plugin_id", pluginID)
 		return
 	}
 	removed := 0
@@ -2530,18 +2605,17 @@ func (m *Manager) UpdateConfig(id string, cfg map[string]any) (*Plugin, error) {
 			delete(m.sandboxes, id)
 			m.mu.Unlock()
 
-			// Remove old devices and reset count so restart can re-register from
-			// scratch with the updated config.
-			for _, d := range m.reg.GetAll() {
-				if d.PluginID == id {
-					_ = m.reg.Delete(d.ID)
-					m.forgetDeviceState(d.ID)
-				}
-			}
-
+			// A config change restarts the plugin, but its devices are not the
+			// plugin's to lose: re-registration merges the existing rows, and
+			// the post-restart sweep removes only devices the new config no
+			// longer registers. Deleting them here would cascade away their
+			// timeline, samples, energy history and automations.
+			restartStartedAt := time.Now()
+			m.forgetPluginSessionDevices(id)
 			if err := m.startPlugin(p); err != nil {
 				return nil, fmt.Errorf("restart plugin after config update: %w", err)
 			}
+			m.scheduleUpdateSweep(id, restartStartedAt, 1)
 		}
 	}
 
@@ -2570,6 +2644,25 @@ func (m *Manager) Remove(id string) error {
 	// The plugin is gone, so its persisted log lines are orphaned residue.
 	if err := m.store.DeletePluginLogs(id); err != nil {
 		m.log.Warn("failed to delete plugin logs", "plugin_id", id, "error", err)
+	}
+
+	// Devices belong to an installed plugin: once the plugin is gone there is
+	// nobody left to register them, so they are removed here explicitly (the
+	// boot orphan sweep is only a safety net for rows whose plugin was never
+	// registered). The room memory outlives the delete, so a reinstall that
+	// restores the same device ids gets the user's rooms back.
+	for _, d := range m.reg.GetAll() {
+		if d.PluginID != id {
+			continue
+		}
+		m.rememberRemovedRoom(d)
+		if err := m.reg.Delete(d.ID); err != nil {
+			m.log.Warn("failed to delete plugin device",
+				"plugin_id", id, "device_id", d.ID, "error", err)
+			continue
+		}
+		m.forgetDeviceState(d.ID)
+		m.hub.Broadcast("device_removed", fiber.Map{"id": d.ID})
 	}
 
 	// Remove the plugin directory and its state directory to reclaim disk space.
@@ -3019,7 +3112,13 @@ func (m *Manager) startPlugin(p *Plugin) error {
 			d.PluginID = p.ID
 			d.State = filterPluginState(d.State)
 			d.Metadata = filterPluginMetadata(d.Metadata)
-			m.noteSessionDevice(d.ID)
+			m.noteSessionDevice(p.ID, d.ID)
+
+			// Room belongs to the user and the device id, not to the plugin
+			// process: restore it from memory before the row-level merge, so it
+			// holds whether the row is fresh (re-created) or still exists with an
+			// empty room (a path that saved room="" must not blank the memory).
+			m.restoreRemovedRoom(d, p.ID)
 
 			// Flush any buffered state updates that arrived before registration.
 			m.mu.Lock()
