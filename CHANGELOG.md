@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
+### Fixed
+
+- Plugin updates no longer corrupt the plugin id while the update runs in the
+  background. The request's id is now copied before the goroutine starts, so an
+  update can no longer fail with "plugin was removed during update" after a
+  long `npm install` and leave the plugin stuck on `installing`.
+- A plugin update that fails early now clears the `installing` status instead
+  of leaving the plugin stuck until a hub restart.
+
 ## [0.2.1] - 2026-12-23
 
 ### Fixed
@@ -225,6 +236,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.2
 [0.2.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.1
 [0.2.0]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.0
 [0.1.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.1.7
