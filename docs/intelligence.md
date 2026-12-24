@@ -33,20 +33,21 @@ Copy-ready pitch:
 | Need | Home |
 |---|---|
 | Introduce a new physical device or a new transport | A normal device plugin |
-| Continuously compute or coordinate across several accessories | An intelligence service — a native plugin with the three `devices:*` permissions |
+| A device's own controls and state | That device's driver |
+| Continuously optimise or coordinate devices using other signals (weather, time, presence, usage) | An intelligence service — a native plugin with the three `devices:*` permissions |
 | A simple "when X, do Y" rule | The existing automation engine |
 | A hub-wide fact independent of installed plugins (weather, occupancy aggregate) | A hub service in `doimus-core`, publishing a hidden virtual device |
-| One device's own adaptive behaviour | That device's driver (e.g. the Ariston heater's smart mode) |
 
 No new process type, plugin category or abstraction is needed for an intelligence service.
-Before inventing one, check whether an automation rule or the device's own
-driver already does the job.
+Before inventing one, check whether an automation rule already does the job.
 
-Do not use an intelligence service when the logic only concerns a device you
-already own, when a single trigger/action rule is enough, or when two
-intelligence services would command the same key without arbitration. An
-intelligence service must not claim another
-plugin's or the hub's device id, and must not poll devices it can mirror.
+Keep the split between driver and policy: a device plugin only exposes and commands its
+own hardware and does not grow an optimisation mode of its own — even when the policy
+steers a single device (e.g. `doimus-adaptive-water-heater` optimises a water heater's
+target and modes while the heater's plugin stays a driver). Do not use an intelligence
+service when a single trigger/action rule is enough, or when two intelligence services
+would command the same key without arbitration. An intelligence service must not claim
+another plugin's or the hub's device id, and must not poll devices it can mirror.
 
 ## Building one
 
