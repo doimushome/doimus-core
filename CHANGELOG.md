@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-24
+
+### Changed
+
+- The embedded plugin catalog fallback (`catalog.json`) is re-synced from the
+  curated registry — it had drifted (missing the newest plugins) — and now
+  carries the `intelligence` tags used by the mobile app's intelligence picker.
+
 ## [0.2.4] - 2026-12-24
 
 ### Added
@@ -266,6 +274,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.5
 [0.2.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.4
 [0.2.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.3
 [0.2.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.2
