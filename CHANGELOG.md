@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+### Fixed
+
+- Plugins that kept state from before uid isolation (session, token and
+  sharing-credential files owned by the hub uid with mode `0600`) started
+  without their saved session after the isolation switch: the plugin user
+  could not read them, so e.g. doimus-tuya logged "no credential is saved yet"
+  and never opened its Device Sharing channel, leaving camera motion and
+  snapshots dead. Plugin data permissions are now normalized on start
+  (directories `0770` with setgid, files group-readable/writable), matching
+  the migration and restore paths.
+
 ## [0.3.1] - 2026-12-25
 
 ### Fixed
@@ -337,6 +350,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.2
 [0.3.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.1
 [0.2.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.7
 [0.2.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.6
