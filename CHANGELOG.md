@@ -7,8 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
+- Automation rules gain three new capabilities: a device-state trigger can hold
+  for `for_minutes` before firing, a rule can carry a `cooldown_minutes` window
+  that suppresses re-firing, and notify title/body accept `{{device}}`,
+  `{{key}}`, `{{value}}`, `{{time}}` and `{{rule}}` placeholders filled from the
+  trigger. Three new built-in templates use them: Door left open while away,
+  Lock left unlocked, and Doorbell while away.
+- The energy overview now includes the current billing period: spent and
+  forecast cost, monthly budget status and remainder, solar self-consumption,
+  and today's top consuming device. The energy config adds `monthly_budget` and
+  `billing_start_day` (1–28). These replace the retired Energy Advisor.
 - The flashed image now expands its root partition to fill the SD card on first
   boot (`doimus-expand-rootfs.service`): it moves the DOIMUS config partition
   to the end of the card, grows root up to it and reboots once, then runs
@@ -17,6 +29,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The hub updater prunes hub images no container uses before pulling a new
   version and after a successful update, so upgrades no longer leave the
   previous image behind until the card fills up.
+
+### Changed
+
+- Retired three overlapping intelligences: Access Watch (door/lock alerts now
+  covered by automation templates), Energy Advisor (folded into the hub energy
+  overview) and Thermal Comfort (folded into Air Quality). The embedded plugin
+  catalog is synced to the 58-plugin registry.
 
 ## [0.2.7] - 2026-12-25
 
