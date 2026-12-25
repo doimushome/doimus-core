@@ -53,13 +53,15 @@
     "id": "doimus-adaptive-thermostat",
     "repository": "https://github.com/doimushome/doimus-adaptive-thermostat",
     "display_name": "Adaptive Thermostat",
-    "description": "Referred to Better Thermostat as a starting reference and extended for Doimus: room-aware TRV and air-conditioner correction with room sensors, open-window pauses and manual overrides. Clean-room; no upstream code.",
+    "description": "Referred to Better Thermostat as a starting reference and extended for Doimus: room-aware TRV and air-conditioner correction with room sensors, weather and forecast planning (mild-weather heating, pre-cooling), open-window pauses, away optimisation and manual overrides. Clean-room; no upstream code.",
     "category": "Climate",
     "icon": "🌡️",
     "tags": [
       "climate",
       "thermostat",
       "rooms",
+      "forecast",
+      "weather",
       "orchestrator",
       "intelligence"
     ],
@@ -259,23 +261,6 @@
       "cleaning",
       "presence",
       "schedule",
-      "orchestrator",
-      "intelligence"
-    ],
-    "license": "MIT"
-  },
-  {
-    "id": "doimus-climate-planner",
-    "repository": "https://github.com/doimushome/doimus-climate-planner",
-    "display_name": "Climate Planner",
-    "description": "Forecast-aware climate setpoint planner: mild-weather heating compensation, pre-cooling before a hot peak and free cooling with open windows. Stays read-only when Adaptive Thermostat is present.",
-    "category": "Climate",
-    "icon": "🌤️",
-    "tags": [
-      "climate",
-      "forecast",
-      "thermostat",
-      "weather",
       "orchestrator",
       "intelligence"
     ],
