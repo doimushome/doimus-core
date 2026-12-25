@@ -924,43 +924,48 @@ func issueJWTWithScope(secret, scope string) (string, error) {
 	return token.SignedString([]byte(secret))
 }
 
+// systemSnapshot reports the live hub figures shared by the system info
+// endpoint and the WebSocket sync event: memory, CPU load, disk usage and the
+// health summary derived from the plugin manager and diagnostics report.
+func systemSnapshot(store *registry.Store, reg *registry.Registry, mgr *plugin.Manager, startTime time.Time, dataDir string) fiber.Map {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	memMB := float64(ms.Alloc) / 1024 / 1024
+	cpuPercent := float64(LastCpuPercent.Load()) / 100
+
+	disk := DiskUsage(dataDir)
+	issues := diagnosticsHealthIssues(diagnostics.Run(store, reg, mgr))
+	if disk.TotalMB > 0 && disk.UsedPercent() >= 90 {
+		issues = append(issues, "Low disk space")
+	}
+	healthStatus, healthIssues := buildHealthSummary(mgr, memMB, cpuPercent, issues...)
+
+	return fiber.Map{
+		"version":        Version,
+		"uptime_seconds": int(time.Since(startTime).Seconds()),
+		"rss_mb":         RssMb(),
+		"memory_mb":      memMB,
+		"cpu_percent":    cpuPercent,
+		"disk_total_mb":  disk.TotalMB,
+		"disk_used_mb":   disk.UsedMB,
+		"disk_free_mb":   disk.FreeMB,
+		"health_status":  healthStatus,
+		"health_issues":  healthIssues,
+	}
+}
+
 func systemInfoHandler(store *registry.Store, reg *registry.Registry, mgr *plugin.Manager, eng *automation.Engine, startTime time.Time, dataDir string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		memMB := float64(ms.Alloc) / 1024 / 1024
-
+		info := systemSnapshot(store, reg, mgr, startTime, dataDir)
 		tzName := ""
 		if eng != nil {
 			tzName = eng.TimezoneName()
 		}
-
-		disk := DiskUsage(dataDir)
-		report := diagnostics.Run(store, reg, mgr)
-		issues := diagnosticsHealthIssues(report)
-		if disk.TotalMB > 0 && disk.UsedPercent() >= 90 {
-			issues = append(issues, "Low disk space")
-		}
-		healthStatus, healthIssues := buildHealthSummary(
-			mgr, memMB, float64(LastCpuPercent.Load())/100, issues...,
-		)
-
-		return ok(c, fiber.Map{
-			"version":        Version,
-			"uptime_seconds": int(time.Since(startTime).Seconds()),
-			"rss_mb":         rssMb(),
-			"memory_mb":      memMB,
-			"cpu_percent":    float64(LastCpuPercent.Load()) / 100,
-			"cpu_cores":      runtime.NumCPU(),
-			"disk_total_mb":  disk.TotalMB,
-			"disk_used_mb":   disk.UsedMB,
-			"disk_free_mb":   disk.FreeMB,
-			"device_count":   len(reg.GetAll()),
-			"plugin_count":   len(mgr.GetAll()),
-			"timezone":       tzName,
-			"health_status":  healthStatus,
-			"health_issues":  healthIssues,
-		})
+		info["cpu_cores"] = runtime.NumCPU()
+		info["device_count"] = len(reg.GetAll())
+		info["plugin_count"] = len(mgr.GetAll())
+		info["timezone"] = tzName
+		return ok(c, info)
 	}
 }
 

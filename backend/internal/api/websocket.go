@@ -3,12 +3,10 @@ package api
 import (
 	"encoding/json"
 "log/slog"
-	"runtime"
 	"sync"
 	"time"
 
 	"github.com/doimus/backend/internal/automation"
-	"github.com/doimus/backend/internal/diagnostics"
 	"github.com/doimus/backend/internal/plugin"
 	"github.com/doimus/backend/internal/registry"
 	"github.com/gofiber/fiber/v2"
@@ -182,19 +180,9 @@ func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *pl
 			plugins = []*plugin.Plugin{}
 		}
 
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		memMB := float64(ms.Alloc) / 1024 / 1024
-		rssMB := rssMb()
-		disk := DiskUsage(dataDir)
-		report := diagnostics.Run(store, reg, mgr)
-		issues := diagnosticsHealthIssues(report)
-		if disk.TotalMB > 0 && disk.UsedPercent() >= 90 {
-			issues = append(issues, "Low disk space")
-		}
-		healthStatus, healthIssues := buildHealthSummary(
-			mgr, memMB, float64(LastCpuPercent.Load())/100, issues...,
-		)
+		info := systemSnapshot(store, reg, mgr, startTime, dataDir)
+		info["device_count"] = len(deviceMaps)
+		info["plugin_count"] = mgr.Len()
 
 		syncMsg, err := json.Marshal(WSEvent{
 			Event: "sync",
@@ -202,20 +190,7 @@ func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *pl
 				"devices":     deviceMaps,
 				"automations": automations,
 				"plugins":     plugins,
-				"system_info": fiber.Map{
-					"version":        Version,
-					"uptime_seconds": int(time.Since(startTime).Seconds()),
-					"rss_mb":         rssMB,
-					"memory_mb":      memMB,
-					"cpu_percent":    float64(LastCpuPercent.Load()) / 100,
-					"disk_total_mb":  disk.TotalMB,
-					"disk_used_mb":   disk.UsedMB,
-					"disk_free_mb":   disk.FreeMB,
-					"device_count":   len(deviceMaps),
-					"plugin_count":   mgr.Len(),
-					"health_status":  healthStatus,
-					"health_issues":  healthIssues,
-				},
+				"system_info": info,
 			},
 		})
 		if err == nil {

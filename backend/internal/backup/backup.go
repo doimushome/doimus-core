@@ -739,15 +739,7 @@ func newChunkedEncryptWriter(w io.Writer, passphrase string) (*chunkedEncryptWri
 	if _, err := rand.Read(noncePrefix[:]); err != nil {
 		return nil, err
 	}
-	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := archiveAEAD(passphrase, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -848,15 +840,7 @@ func newChunkedDecryptReader(r io.Reader, passphrase string) (*chunkedDecryptRea
 	if _, err := io.ReadFull(r, noncePrefix[:]); err != nil {
 		return nil, fmt.Errorf("read encrypted archive nonce: %w", err)
 	}
-	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := archiveAEAD(passphrase, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -1097,6 +1081,20 @@ func liveConfig(path string) map[string]any {
 
 // --- encryption helpers ---
 
+// archiveAEAD derives the archive key from passphrase and salt and returns the
+// AES-256-GCM AEAD the archive's chunks are sealed with.
+func archiveAEAD(passphrase string, salt []byte) (cipher.AEAD, error) {
+	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
 func decryptArchive(data []byte, passphrase string) ([]byte, error) {
 	off := len(encMagic)
 	if len(data) < off+saltLen+nonceLen {
@@ -1108,15 +1106,7 @@ func decryptArchive(data []byte, passphrase string) ([]byte, error) {
 	off += nonceLen
 	ct := data[off:]
 
-	key, err := scrypt.Key([]byte(passphrase), salt, scryptN, scryptR, scryptP, scryptKeyLen)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := archiveAEAD(passphrase, salt)
 	if err != nil {
 		return nil, err
 	}

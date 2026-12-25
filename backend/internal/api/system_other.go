@@ -6,6 +6,3 @@ package api
 func RssMb() float64 {
 	return 0
 }
-
-// rssMb is an alias used internally by router.go and websocket.go.
-var rssMb = RssMb

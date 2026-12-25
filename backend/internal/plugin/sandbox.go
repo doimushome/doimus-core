@@ -197,9 +197,8 @@ type incomingMessage struct {
 	// Memory heartbeat (plugin → hub): one reading per process, sent by the
 	// runner. It names no plugin, so the host records it and attributes it to the
 	// process's members rather than routing it.
-	RSS       uint64 `json:"rss,omitempty"`
-	HeapUsed  uint64 `json:"heap_used,omitempty"`
-	HeapTotal uint64 `json:"heap_total,omitempty"`
+	RSS      uint64 `json:"rss,omitempty"`
+	HeapUsed uint64 `json:"heap_used,omitempty"`
 }
 
 // outgoingMessage is the envelope for messages from Go → Node.
