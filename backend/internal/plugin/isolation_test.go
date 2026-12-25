@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -64,6 +65,56 @@ func TestPreparePluginDataDir_MigratesLegacyFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(other, "doimus-tuya-sharing.json")); !os.IsNotExist(err) {
 		t.Fatalf("legacy file leaked into another plugin's directory (stat err = %v)", err)
+	}
+}
+
+// Files created before uid isolation (or brought back by an older restore) are
+// owned by the hub uid with mode 0600. The plugin runs under its own uid and
+// can only reach them through the shared hub gid, so preparePluginDataDir must
+// make them group-readable — otherwise the plugin silently starts without its
+// saved session and never opens its transport.
+func TestPreparePluginDataDir_NormalizesPreIsolationPermissions(t *testing.T) {
+	setPluginCredential(&syscall.Credential{Uid: 1001, Gid: 999, Groups: []uint32{1000}})
+	t.Cleanup(func() { setPluginCredential(nil) })
+
+	dataDir := t.TempDir()
+	dir, err := preparePluginDataDir(dataDir, "doimus-tuya")
+	if err != nil {
+		t.Fatalf("preparePluginDataDir: %v", err)
+	}
+	state := filepath.Join(dir, "doimus-tuya-sharing.json")
+	if err := os.WriteFile(state, []byte(`{"token":"legacy"}`), 0o600); err != nil {
+		t.Fatalf("write pre-isolation state: %v", err)
+	}
+	if err := os.Chmod(state, 0o600); err != nil {
+		t.Fatalf("chmod state: %v", err)
+	}
+	nested := filepath.Join(dir, "sub", "cache.json")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o700); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if err := os.WriteFile(nested, []byte(`{}`), 0o600); err != nil {
+		t.Fatalf("write nested state: %v", err)
+	}
+
+	if _, err := preparePluginDataDir(dataDir, "doimus-tuya"); err != nil {
+		t.Fatalf("preparePluginDataDir second run: %v", err)
+	}
+	for _, path := range []string{state, nested} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if info.Mode().Perm()&0o660 != 0o660 {
+			t.Fatalf("%s mode = %o; want group read+write so the plugin user can use it", path, info.Mode().Perm())
+		}
+	}
+	info, err := os.Stat(filepath.Dir(nested))
+	if err != nil {
+		t.Fatalf("stat nested dir: %v", err)
+	}
+	if info.Mode().Perm()&0o770 != 0o770 || info.Mode()&os.ModeSetgid == 0 {
+		t.Fatalf("nested dir mode = %o; want 0770 with setgid", info.Mode().Perm())
 	}
 }
 

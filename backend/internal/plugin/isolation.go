@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -93,7 +94,46 @@ func preparePluginDataDir(dataDir, packageName string) (string, error) {
 		return dir, err
 	}
 	migrateLegacyPluginData(dataDir, dir, packageName)
+	if currentPluginCredential() != nil {
+		normalizePluginDataPermissions(dir)
+	}
 	return dir, nil
+}
+
+// normalizePluginDataPermissions makes state created before uid isolation (or
+// restored from an older hub) reachable by the plugin user. Files written by
+// the old hub process are owned by the hub uid with mode 0600; the plugin runs
+// under its own uid and only reaches this directory through the shared hub gid,
+// so those files stay unreadable and the plugin silently starts without its
+// saved session (e.g. "no credential is saved yet"). Enforce the same group
+// permissions copyFileInto and makeRestoredPluginDataAccessible grant: dirs
+// 0770 with setgid, files keep their owner bits plus group read/write.
+// Best-effort — entries owned by the plugin uid cannot be chmod'd by the hub
+// and already have permissions the plugin can use.
+func normalizePluginDataPermissions(dir string) {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == dir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if info.IsDir() {
+			_ = os.Chmod(path, 0o770|os.ModeSetgid)
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			want := (info.Mode().Perm() & 0o700) | 0o660
+			if info.Mode().Perm() != want {
+				_ = os.Chmod(path, want)
+			}
+		}
+		return nil
+	})
 }
 
 // legacyDataAliases maps plugins whose legacy on-disk file or directory names
