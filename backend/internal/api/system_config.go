@@ -16,6 +16,8 @@ const (
 
 	configKeyEnergyPrice    = "energy_price_per_kwh"
 	configKeyEnergyCurrency = "energy_currency"
+	configKeyEnergyBudget   = "energy_monthly_budget"
+	configKeyEnergyStartDay = "energy_billing_start_day"
 )
 
 // getWeatherConfigHandler returns weather configuration from store.
@@ -111,10 +113,14 @@ func getEnergyConfigHandler(store *registry.Store) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		price, _ := store.GetEncryptedConfig(configKeyEnergyPrice)
 		currency, _ := store.GetEncryptedConfig(configKeyEnergyCurrency)
+		budget, _ := store.GetEncryptedConfig(configKeyEnergyBudget)
+		startDay, _ := store.GetEncryptedConfig(configKeyEnergyStartDay)
 
 		return ok(c, fiber.Map{
-			"price_per_kwh": price,
-			"currency":      currency,
+			"price_per_kwh":     price,
+			"currency":          currency,
+			"monthly_budget":    budget,
+			"billing_start_day": startDay,
 		})
 	}
 }
@@ -124,14 +130,22 @@ func getEnergyConfigHandler(store *registry.Store) fiber.Handler {
 func setEnergyConfigHandler(store *registry.Store, log *slog.Logger) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		var body struct {
-			PricePerKwh float64 `json:"price_per_kwh"`
-			Currency    string  `json:"currency"`
+			PricePerKwh    float64  `json:"price_per_kwh"`
+			Currency       string   `json:"currency"`
+			MonthlyBudget  *float64 `json:"monthly_budget"`
+			BillingStartDay *int    `json:"billing_start_day"`
 		}
 		if err := c.BodyParser(&body); err != nil {
 			return badRequest(c, "invalid request body")
 		}
 		if body.PricePerKwh < 0 {
 			return badRequest(c, "price_per_kwh must not be negative")
+		}
+		if body.MonthlyBudget != nil && *body.MonthlyBudget < 0 {
+			return badRequest(c, "monthly_budget must not be negative")
+		}
+		if body.BillingStartDay != nil && (*body.BillingStartDay < 1 || *body.BillingStartDay > 28) {
+			return badRequest(c, "billing_start_day must be between 1 and 28")
 		}
 
 		saves := map[string]string{}
@@ -140,6 +154,12 @@ func setEnergyConfigHandler(store *registry.Store, log *slog.Logger) fiber.Handl
 		}
 		if body.Currency != "" {
 			saves[configKeyEnergyCurrency] = body.Currency
+		}
+		if body.MonthlyBudget != nil {
+			saves[configKeyEnergyBudget] = fmt.Sprintf("%.2f", *body.MonthlyBudget)
+		}
+		if body.BillingStartDay != nil {
+			saves[configKeyEnergyStartDay] = fmt.Sprintf("%d", *body.BillingStartDay)
 		}
 
 		for k, v := range saves {

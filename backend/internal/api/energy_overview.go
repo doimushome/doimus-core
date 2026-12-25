@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"math"
 	"sort"
@@ -38,6 +39,26 @@ type energyOverviewTotals struct {
 	NetCost         float64 `json:"net_cost"`
 }
 
+// energyOverviewPeriod carries the billing-period cost/forecast summary that
+// Energy Advisor used to compute as a separate intelligence.
+type energyOverviewPeriod struct {
+	Start           string  `json:"start"`
+	End             string  `json:"end"`
+	ElapsedDays     int     `json:"elapsed_days"`
+	LengthDays      int     `json:"length_days"`
+	KWh             float64 `json:"kwh"`
+	Cost            float64 `json:"cost"`
+	ForecastKWh     float64 `json:"forecast_kwh"`
+	ForecastCost    float64 `json:"forecast_cost"`
+	Budget          float64 `json:"budget"`
+	BudgetState     string  `json:"budget_state"`
+	BudgetLeft      float64 `json:"budget_left"`
+	SelfConsumption int     `json:"self_consumption"`
+	TopConsumer     string  `json:"top_consumer"`
+	TopConsumerKWh  float64 `json:"top_consumer_kwh"`
+	TopConsumerCost float64 `json:"top_consumer_cost"`
+}
+
 type energyOverviewResponse struct {
 	Year        int                    `json:"year"`
 	Month       int                    `json:"month"`
@@ -46,6 +67,7 @@ type energyOverviewResponse struct {
 	Totals      energyOverviewTotals   `json:"totals"`
 	Devices     []energyOverviewDevice `json:"devices"`
 	Hourly      []energyOverviewHour   `json:"hourly"`
+	Period      energyOverviewPeriod   `json:"period"`
 }
 
 // energyOverviewHandler returns a month overview for the Energy screen:
@@ -189,6 +211,7 @@ func energyOverviewHandler(store *registry.Store, reg *registry.Registry, log *s
 			Totals:      totals,
 			Devices:     rows,
 			Hourly:      hourly,
+			Period:      buildEnergyPeriod(store, reg, now),
 		})
 	}
 }
@@ -234,4 +257,213 @@ func deviceEnergyPrice(d *registry.Device, hubPrice float64) float64 {
 
 func round1(v float64) float64 {
 	return math.Round(v*10) / 10
+}
+
+// energyBudgetFromStore returns the configured monthly energy budget, or 0
+// when no budget is set.
+func energyBudgetFromStore(store *registry.Store) float64 {
+	if store == nil {
+		return 0
+	}
+	raw, err := store.GetEncryptedConfig(configKeyEnergyBudget)
+	if err != nil || raw == "" {
+		return 0
+	}
+	budget, err := strconv.ParseFloat(raw, 64)
+	if err != nil || budget < 0 {
+		return 0
+	}
+	return budget
+}
+
+// energyStartDayFromStore returns the billing cycle start day (1-28, default 1).
+func energyStartDayFromStore(store *registry.Store) int {
+	if store == nil {
+		return 1
+	}
+	raw, err := store.GetEncryptedConfig(configKeyEnergyStartDay)
+	if err != nil || raw == "" {
+		return 1
+	}
+	day, err := strconv.Atoi(raw)
+	if err != nil || day < 1 || day > 28 {
+		return 1
+	}
+	return day
+}
+
+// dayNumber maps a calendar date to a day index, avoiding DST skew.
+func dayNumber(t time.Time) int64 {
+	u := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return u.Unix() / 86400
+}
+
+// buildEnergyPeriod computes the current billing period's consumption, cost,
+// month-end forecast, budget status, solar self-consumption and today's top
+// consumer from the hub's daily energy rollups.
+func buildEnergyPeriod(store *registry.Store, reg *registry.Registry, now time.Time) energyOverviewPeriod {
+	startDay := energyStartDayFromStore(store)
+	budget := energyBudgetFromStore(store)
+	hubPrice := energyPriceFromStore(store)
+
+	year, month, day := now.Date()
+	startMonth := month
+	if day < startDay {
+		startMonth = month - 1
+	}
+	start := time.Date(year, startMonth, startDay, 0, 0, 0, 0, now.Location())
+	next := start.AddDate(0, 1, 0)
+	lengthDays := int(dayNumber(next) - dayNumber(start))
+	elapsed := int(dayNumber(now)-dayNumber(start)) + 1
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	if elapsed > lengthDays {
+		elapsed = lengthDays
+	}
+	remaining := lengthDays - elapsed
+	startStr := start.Format("2006-01-02")
+	endStr := next.AddDate(0, 0, -1).Format("2006-01-02")
+	todayStr := now.Format("2006-01-02")
+
+	type monthRef struct {
+		year  int
+		month time.Month
+	}
+	months := []monthRef{{start.Year(), start.Month()}}
+	if start.Year() != now.Year() || start.Month() != now.Month() {
+		months = append(months, monthRef{now.Year(), now.Month()})
+	}
+
+	devices := reg.GetAll()
+	byID := make(map[string]*registry.Device, len(devices))
+	periodKWh := make(map[string]float64)
+	todayKWh := make(map[string]float64)
+	dailyConsumption := make(map[string]float64)
+	solarKWh := 0.0
+
+	for _, dev := range devices {
+		byID[dev.ID] = dev
+		production := dev.EnergyRole() == registry.EnergyRoleProduction
+		for _, mm := range months {
+			rows, err := reg.GetDailyEnergy(dev.ID, mm.year, int(mm.month))
+			if err != nil {
+				continue
+			}
+			for _, row := range rows {
+				dayStr := fmt.Sprintf("%04d-%02d-%02d", row.Year, row.Month, row.Day)
+				if dayStr < startStr || dayStr > todayStr {
+					continue
+				}
+				if production {
+					solarKWh += row.KWh
+					continue
+				}
+				periodKWh[dev.ID] += row.KWh
+				if dayStr == todayStr {
+					todayKWh[dev.ID] += row.KWh
+				}
+				dailyConsumption[dayStr] += row.KWh
+			}
+		}
+	}
+
+	totalKWh := 0.0
+	totalCost := 0.0
+	for id, kwh := range periodKWh {
+		totalKWh += kwh
+		price := deviceEnergyPrice(byID[id], hubPrice)
+		if usablePrice(price) {
+			totalCost += kwh * price
+		}
+	}
+	totalCost = round2(totalCost)
+
+	// Forecast from the average of the last seven completed days in the period.
+	dates := make([]string, 0, len(dailyConsumption))
+	for dayStr, kwh := range dailyConsumption {
+		if dayStr != todayStr && kwh > 0 {
+			dates = append(dates, dayStr)
+		}
+	}
+	sort.Strings(dates)
+	if len(dates) > 7 {
+		dates = dates[len(dates)-7:]
+	}
+	avgDaily := 0.0
+	if len(dates) > 0 {
+		sum := 0.0
+		for _, dayStr := range dates {
+			sum += dailyConsumption[dayStr]
+		}
+		avgDaily = sum / float64(len(dates))
+	} else if elapsed > 0 {
+		avgDaily = totalKWh / float64(elapsed)
+	}
+	forecastKWh := totalKWh + avgDaily*float64(remaining)
+
+	effectivePrice := hubPrice
+	if totalKWh > 0 && totalCost > 0 {
+		effectivePrice = totalCost / totalKWh
+	}
+	forecastCost := round2(forecastKWh * effectivePrice)
+
+	budgetState := "no budget"
+	budgetLeft := 0.0
+	if budget > 0 {
+		switch {
+		case totalCost > budget:
+			budgetState = "over"
+		case forecastCost > budget:
+			budgetState = "at risk"
+		default:
+			budgetState = "on track"
+		}
+		budgetLeft = round2(math.Max(0, budget-totalCost))
+	}
+
+	selfConsumption := 0
+	if solarKWh > 0 {
+		selfConsumption = int(math.Round(math.Min(totalKWh, solarKWh) / solarKWh * 100))
+	}
+
+	topID := ""
+	topKWh := 0.0
+	for id, kwh := range todayKWh {
+		if kwh > topKWh {
+			topID, topKWh = id, kwh
+		}
+	}
+	topName := ""
+	topCost := 0.0
+	if topID != "" {
+		dev := byID[topID]
+		if dev != nil {
+			topName = dev.Name
+			if topName == "" {
+				topName = dev.ID
+			}
+		}
+		if price := deviceEnergyPrice(dev, hubPrice); usablePrice(price) {
+			topCost = round2(topKWh * price)
+		}
+	}
+
+	return energyOverviewPeriod{
+		Start:           startStr,
+		End:             endStr,
+		ElapsedDays:     elapsed,
+		LengthDays:      lengthDays,
+		KWh:             round2(totalKWh),
+		Cost:            totalCost,
+		ForecastKWh:     round2(forecastKWh),
+		ForecastCost:    forecastCost,
+		Budget:          budget,
+		BudgetState:     budgetState,
+		BudgetLeft:      budgetLeft,
+		SelfConsumption: selfConsumption,
+		TopConsumer:     topName,
+		TopConsumerKWh:  round2(topKWh),
+		TopConsumerCost: topCost,
+	}
 }
