@@ -147,7 +147,7 @@ func (h *Hub) writePump(c *client) {
 // WSHandler returns the Fiber handler for the /ws endpoint.
 // Authentication (JWT token query param) must be validated in the Upgrade middleware.
 // On connect, a sync event is immediately sent with the full current state.
-func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *plugin.Manager, store *registry.Store, log *slog.Logger, startTime time.Time) fiber.Handler {
+func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *plugin.Manager, store *registry.Store, log *slog.Logger, startTime time.Time, dataDir string) fiber.Handler {
 	return fiberws.New(func(c *fiberws.Conn) {
 		// SC-P3-01: limit incoming messages to 1MB to prevent abuse.
 		c.Conn.SetReadLimit(1024 * 1024)
@@ -186,9 +186,14 @@ func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *pl
 		runtime.ReadMemStats(&ms)
 		memMB := float64(ms.Alloc) / 1024 / 1024
 		rssMB := rssMb()
+		disk := DiskUsage(dataDir)
 		report := diagnostics.Run(store, reg, mgr)
+		issues := diagnosticsHealthIssues(report)
+		if disk.TotalMB > 0 && disk.UsedPercent() >= 90 {
+			issues = append(issues, "Low disk space")
+		}
 		healthStatus, healthIssues := buildHealthSummary(
-			mgr, memMB, float64(LastCpuPercent.Load())/100, diagnosticsHealthIssues(report)...,
+			mgr, memMB, float64(LastCpuPercent.Load())/100, issues...,
 		)
 
 		syncMsg, err := json.Marshal(WSEvent{
@@ -203,6 +208,9 @@ func WSHandler(hub *Hub, reg *registry.Registry, eng *automation.Engine, mgr *pl
 					"rss_mb":         rssMB,
 					"memory_mb":      memMB,
 					"cpu_percent":    float64(LastCpuPercent.Load()) / 100,
+					"disk_total_mb":  disk.TotalMB,
+					"disk_used_mb":   disk.UsedMB,
+					"disk_free_mb":   disk.FreeMB,
 					"device_count":   len(deviceMaps),
 					"plugin_count":   mgr.Len(),
 					"health_status":  healthStatus,

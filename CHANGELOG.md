@@ -18,6 +18,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   version and after a successful update, so upgrades no longer leave the
   previous image behind until the card fills up.
 
+## [0.2.6] - 2026-12-25
+
+### Added
+
+- Hub system info now reports the data filesystem's disk usage
+  (`disk_total_mb`, `disk_used_mb`, `disk_free_mb`), raises a `Low disk space`
+  health issue above 90% used, and both the mobile Hub details screen and the
+  dashboard status card display it.
+
 ## [0.2.5] - 2026-12-24
 
 ### Changed
@@ -285,6 +294,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.6
 [0.2.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.5
 [0.2.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.4
 [0.2.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.3

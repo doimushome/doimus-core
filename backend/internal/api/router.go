@@ -201,7 +201,7 @@ var PoweroffCh = make(chan struct{}, 1)
 
 // Version is the Doimus backend version. Overridden via ldflags during release builds.
 // Default: 0.0.0-dev for local development.
-var Version = "0.2.5"
+var Version = "0.2.6"
 
 const (
 	jwtExpiry    = 30 * 24 * time.Hour
@@ -295,7 +295,7 @@ func SetupRoutes(
 		}
 		return fiber.ErrUpgradeRequired
 	})
-	app.Get("/ws", WSHandler(hub, reg, eng, mgr, store, log, startTime))
+	app.Get("/ws", WSHandler(hub, reg, eng, mgr, store, log, startTime, dataDir))
 
 	// OAuth state for CSRF protection
 	oAuthState := newOAuthState()
@@ -396,7 +396,7 @@ func SetupRoutes(
 	v1.Get("/capabilities", capabilitiesHandler)
 
 	// System
-	v1.Get("/system/info", systemInfoHandler(store, reg, mgr, eng, startTime))
+	v1.Get("/system/info", systemInfoHandler(store, reg, mgr, eng, startTime, dataDir))
 	v1.Get("/system/diagnostics", diagnosticsHandler(store, reg, mgr))
 	v1.Post("/system/restart", restartHandler(log))
 	v1.Post("/system/poweroff", poweroffHandler(log))
@@ -924,7 +924,7 @@ func issueJWTWithScope(secret, scope string) (string, error) {
 	return token.SignedString([]byte(secret))
 }
 
-func systemInfoHandler(store *registry.Store, reg *registry.Registry, mgr *plugin.Manager, eng *automation.Engine, startTime time.Time) fiber.Handler {
+func systemInfoHandler(store *registry.Store, reg *registry.Registry, mgr *plugin.Manager, eng *automation.Engine, startTime time.Time, dataDir string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
@@ -935,9 +935,14 @@ func systemInfoHandler(store *registry.Store, reg *registry.Registry, mgr *plugi
 			tzName = eng.TimezoneName()
 		}
 
+		disk := DiskUsage(dataDir)
 		report := diagnostics.Run(store, reg, mgr)
+		issues := diagnosticsHealthIssues(report)
+		if disk.TotalMB > 0 && disk.UsedPercent() >= 90 {
+			issues = append(issues, "Low disk space")
+		}
 		healthStatus, healthIssues := buildHealthSummary(
-			mgr, memMB, float64(LastCpuPercent.Load())/100, diagnosticsHealthIssues(report)...,
+			mgr, memMB, float64(LastCpuPercent.Load())/100, issues...,
 		)
 
 		return ok(c, fiber.Map{
@@ -947,6 +952,9 @@ func systemInfoHandler(store *registry.Store, reg *registry.Registry, mgr *plugi
 			"memory_mb":      memMB,
 			"cpu_percent":    float64(LastCpuPercent.Load()) / 100,
 			"cpu_cores":      runtime.NumCPU(),
+			"disk_total_mb":  disk.TotalMB,
+			"disk_used_mb":   disk.UsedMB,
+			"disk_free_mb":   disk.FreeMB,
 			"device_count":   len(reg.GetAll()),
 			"plugin_count":   len(mgr.GetAll()),
 			"timezone":       tzName,
