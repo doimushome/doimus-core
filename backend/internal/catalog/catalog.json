@@ -118,7 +118,7 @@
     "id": "doimus-alarmo",
     "repository": "https://github.com/doimushome/doimus-alarmo",
     "display_name": "Alarm Panel",
-    "description": "Inspired by Alarmo, Doimus v1 implements a local virtual alarm panel over your existing contact and motion sensors: away/home/night arming, exit and entry delays, an optional siren and a PIN for disarming after a trigger. No hardware, account or cloud.",
+    "description": "Inspired by Alarmo, Doimus v1 implements a local virtual alarm panel over your existing contact and motion sensors: away/home/night arming, exit and entry delays, an optional siren, and an optional PIN for disarming after a trigger. No hardware, account or cloud.",
     "category": "Security",
     "icon": "🚨",
     "tags": [
