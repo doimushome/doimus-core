@@ -86,6 +86,21 @@ func TestCalcSunPosition_Midnight_Greenwich(t *testing.T) {
 	}
 }
 
+func TestCalcSunPosition_NonZeroLongitudeSolarNoon(t *testing.T) {
+	// Bergamo (45.7°N, 9.68°E) solar noon on the December solstice is ~11:21
+	// UTC (12:21 CET): the sun should be due south and near its lowest noon
+	// altitude (~21°).
+	noon := time.Date(2026, 12, 25, 11, 21, 0, 0, time.UTC)
+	pos := CalcSunPosition(noon, 45.6983, 9.6773)
+
+	if pos.Azimuth < 170 || pos.Azimuth > 190 {
+		t.Errorf("solar noon azimuth = %.2f°; expected ~180° (due south)", pos.Azimuth)
+	}
+	if pos.Altitude < 18 || pos.Altitude > 24 {
+		t.Errorf("solar noon altitude = %.2f°; expected ~21°", pos.Altitude)
+	}
+}
+
 func TestCalcSunPosition_Equator_Equinox(t *testing.T) {
 	// Noon on 20 Mar 2024 at the Equator (0°, 0°) — equinox.
 	// Sun should be directly overhead.

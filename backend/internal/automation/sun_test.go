@@ -30,6 +30,32 @@ func TestSunEventOnEquinoxEquator(t *testing.T) {
 	}
 }
 
+// A non-zero longitude must shift the sun times: at Bergamo (9.68°E, 45.7°N)
+// on the December solstice sunrise is ~08:06 CET (07:06 UTC) and sunset
+// ~16:35 CET (15:35 UTC).
+func TestSunEventOn_NonZeroLongitude(t *testing.T) {
+	cet := time.FixedZone("CET", 3600)
+	day := time.Date(2026, 12, 25, 0, 0, 0, 0, cet)
+
+	sr, ok := sunEventOn(day, 45.6983, 9.6773, cet, true)
+	if !ok {
+		t.Fatal("expected a sunrise")
+	}
+	if sr.Before(time.Date(2026, 12, 25, 7, 0, 0, 0, time.UTC)) ||
+		sr.After(time.Date(2026, 12, 25, 7, 15, 0, 0, time.UTC)) {
+		t.Fatalf("sunrise at %v; want ~07:06 UTC (08:06 CET)", sr.UTC())
+	}
+
+	ss, ok := sunEventOn(day, 45.6983, 9.6773, cet, false)
+	if !ok {
+		t.Fatal("expected a sunset")
+	}
+	if ss.Before(time.Date(2026, 12, 25, 15, 25, 0, 0, time.UTC)) ||
+		ss.After(time.Date(2026, 12, 25, 15, 45, 0, 0, time.UTC)) {
+		t.Fatalf("sunset at %v; want ~15:35 UTC (16:35 CET)", ss.UTC())
+	}
+}
+
 // Inside the polar circles there is no crossing: midnight sun in June, polar
 // night in December.
 func TestSunEventOnPolarNoCrossing(t *testing.T) {

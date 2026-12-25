@@ -25,9 +25,6 @@ func CalcSunPosition(t time.Time, lat, lon float64) SunPosition {
 
 	n := julianDay(t)
 
-	// Mean solar noon
-	longitudeHour := lon / 15.0
-
 	// Solar mean anomaly
 	M := (357.5291 + 0.98560028*(n-2451545.0))
 	M = math.Mod(M, 360.0)
@@ -51,8 +48,9 @@ func CalcSunPosition(t time.Time, lat, lon float64) SunPosition {
 	// Equation of time (minutes)
 	eot := 229.18 * (0.000075 + 0.001868*math.Cos(degToRad(M)) - 0.032077*math.Sin(degToRad(M)) - 0.014615*math.Cos(degToRad(2*M)) - 0.04089*math.Sin(degToRad(2*M)))
 
-	// Time correction (minutes); 0 is the timezone offset from UTC, since we work in UTC.
-	timeCorrection := eot + 4.0*longitudeHour
+	// Time correction (minutes); 4 minutes per degree of longitude (east is
+	// positive: solar noon happens earlier in UTC the further east we are).
+	timeCorrection := eot + 4.0*lon
 
 	// Local solar time
 	utcHour := float64(t.UTC().Hour()) + float64(t.UTC().Minute())/60.0
