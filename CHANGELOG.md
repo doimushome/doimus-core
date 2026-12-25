@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The flashed image now expands its root partition to fill the SD card on first
+  boot (`doimus-expand-rootfs.service`): it moves the DOIMUS config partition
+  to the end of the card, grows root up to it and reboots once, then runs
+  `resize2fs` online. A 64 GB card is no longer limited to the 4 GB image
+  partition.
+- The hub updater prunes hub images no container uses before pulling a new
+  version and after a successful update, so upgrades no longer leave the
+  previous image behind until the card fills up.
+
 ## [0.2.5] - 2026-12-24
 
 ### Changed

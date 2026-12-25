@@ -49,6 +49,14 @@ rm -f "$REQUEST"
 DOCKER="$(command -v docker 2>/dev/null || echo /usr/bin/docker)"
 compose() { "$DOCKER" compose -f "$COMPOSE_FILE" "$@"; }
 
+# Drop hub images no container uses. The running hub image stays (it is in use
+# by the container), so this is safe before the pull and clears the image the
+# update just replaced afterwards. Without it every upgrade leaves the previous
+# ~650 MB image behind and small SD cards fill up.
+prune_unused_images() {
+  "$DOCKER" image prune -a -f >/dev/null 2>&1 || true
+}
+
 rollback() {
   # $1 target version, $2 previous image id (may be empty), $3 message
   if [ -n "$2" ]; then
@@ -59,6 +67,7 @@ rollback() {
 }
 
 write_status pulling "$target" "Pulling the new hub image"
+prune_unused_images
 
 if ! "$DOCKER" pull "$IMAGE_REPO:$target"; then
   write_status failed "$target" "Could not pull the update image $IMAGE_REPO:$target"
@@ -112,5 +121,7 @@ if [ "$healthy" != 1 ]; then
   exit 1
 fi
 
+# The previous image is now unused by any container — reclaim its space.
+prune_unused_images
 write_status done "$target" "Updated to version $target"
 exit 0

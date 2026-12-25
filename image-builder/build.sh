@@ -402,9 +402,14 @@ chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-wifi.sh"
 cp /builder/files/doimus-wait-timesync.sh "$ROOTFS_MNT/usr/local/bin/doimus-wait-timesync.sh"
 chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-wait-timesync.sh"
 
+# Rootfs auto-expander (first boot: grows root to fill the flashed card)
+cp /builder/files/doimus-expand-rootfs.sh "$ROOTFS_MNT/usr/local/bin/doimus-expand-rootfs.sh"
+chmod 755 "$ROOTFS_MNT/usr/local/bin/doimus-expand-rootfs.sh"
+
 mkdir -p "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-provision.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-docker.service "$ROOTFS_MNT/etc/systemd/system/"
+cp /builder/files/doimus-expand-rootfs.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-wifi.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-poweroff.path "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-poweroff.service "$ROOTFS_MNT/etc/systemd/system/"
@@ -451,6 +456,8 @@ SERVICE
 # Enable Doimus services
 ln -sf /etc/systemd/system/doimus-firstboot.service \
   "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-firstboot.service" 2>/dev/null || true
+ln -sf /etc/systemd/system/doimus-expand-rootfs.service \
+  "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-expand-rootfs.service" 2>/dev/null || true
 ln -sf /etc/systemd/system/doimus-provision.service \
   "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-provision.service" 2>/dev/null || true
 ln -sf /etc/systemd/system/doimus-docker.service \
@@ -547,6 +554,10 @@ mkdir -p "$ROOTFS_MNT/etc/systemd/system"
 for svc in armbian-firstboot armbian-firstrun armbian-first-run; do
   ln -sf /dev/null "$ROOTFS_MNT/etc/systemd/system/${svc}.service" 2>/dev/null || true
 done
+# We expand the root partition ourselves (armbian-resize-filesystem refuses
+# when the config partition sits after root), so keep the stock resize service out.
+rm -f "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/armbian-resize-filesystem.service" 2>/dev/null || true
+ln -sf /dev/null "$ROOTFS_MNT/etc/systemd/system/armbian-resize-filesystem.service" 2>/dev/null || true
 
 # ── Bake a template for Armbian first-run (optional WiFi pre-config) ──
 # Users can create /root/.not_logged_in_yet on the SD card before first boot

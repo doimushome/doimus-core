@@ -81,6 +81,7 @@ See [Flashing](../README.md#flashing) in the root README.
 | Doimus Hub (systemd) | `doimus-docker.service` |
 | Preloaded hub container | `/opt/doimus/doimus-core.tar` (loaded on first start, then removed) |
 | Time-sync gate | `/usr/local/bin/doimus-wait-timesync.sh` (waits for NTP before the hub starts) |
+| Rootfs auto-expand | `/usr/local/bin/doimus-expand-rootfs.sh` (first boot: grows root to fill the card, then reboots once) |
 | Docker Compose stack | `/opt/doimus/docker-compose.yml` |
 | Data directory | `/opt/doimus/data` (owned by uid 1000 — the hub container writes here) |
 | First-boot script | `/usr/lib/doimus/first-boot.sh` |
@@ -211,6 +212,21 @@ PRESET_SSH_PUB_KEY=
 
 The boot partition is ext4 (single partition on Armbian OPi). To edit from macOS, use
 ext4fuse or a Linux VM. Or connect via SSH after boot and edit `/boot/armbian_first_run.txt`.
+
+## Storage: first-boot root expansion
+
+The image is kept small (~4 GB root partition) so it downloads quickly. On first
+boot the board fills the rest of the flashed card automatically:
+
+- `doimus-expand-rootfs.service` copies the small **DOIMUS** config partition to
+  the end of the card, grows the root partition up to it, and reboots once so
+  the kernel reads the new table.
+- On the next boot it runs `resize2fs` (online) and records the result, so it
+  never runs again.
+
+A card barely larger than the image (no meaningful tail) is left as-is. The
+layout is detected from the running disk, so it works for both board layouts
+(Orange Pi: p1 root + p2 config; Raspberry Pi: p1 boot + p2 root + p3 config).
 
 ## Boot sequence
 

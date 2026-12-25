@@ -1,0 +1,13 @@
+[Unit]
+Description=Expand the root filesystem to the SD card's full size
+After=local-fs.target
+Before=doimus-firstboot.service doimus-wifi.service doimus-provision.service doimus-docker.service docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+ExecStart=/usr/local/bin/doimus-expand-rootfs.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
