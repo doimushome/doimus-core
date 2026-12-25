@@ -269,7 +269,7 @@ func TestSystemUpdate_StatusAndVersionHelpers(t *testing.T) {
 
 	h := newSystemUpdateHandler(slog.New(slog.DiscardHandler), srv.Client())
 	h.url = srv.URL
-	status := h.status(httptest.NewRequest(http.MethodGet, "/", nil).Context())
+	status := h.status(httptest.NewRequest(http.MethodGet, "/", nil).Context(), false)
 	if status.Latest != "9.9.9" || !status.Available {
 		t.Fatalf("status = %+v; want latest 9.9.9 available", status)
 	}

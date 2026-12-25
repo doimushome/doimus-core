@@ -57,9 +57,27 @@ type updateStatus struct {
 // hostUpdateStatus is the file the host-side updater writes to
 // UpdateStatusPath while it pulls and restarts the hub.
 type hostUpdateStatus struct {
-	State   string `json:"state"`
-	Version string `json:"version,omitempty"`
-	Message string `json:"message,omitempty"`
+	State     string `json:"state"`
+	Version   string `json:"version,omitempty"`
+	Message   string `json:"message,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// hostUpdateStatusTTL bounds how long a terminal host outcome stays visible
+// after the host wrote it. The status file persists across restarts, so without
+// this an old "done" would be reported forever and the app would claim an
+// update just happened every time the Updates screen is opened.
+const hostUpdateStatusTTL = 15 * time.Minute
+
+// hostUpdateStatusIsFresh reports whether a host status is recent enough to
+// show. In-progress states are always shown; terminal outcomes need a valid
+// updated_at within hostUpdateStatusTTL.
+func hostUpdateStatusIsFresh(hs hostUpdateStatus) bool {
+	if hs.State != "done" && hs.State != "failed" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, hs.UpdatedAt)
+	return err == nil && time.Since(t) <= hostUpdateStatusTTL
 }
 
 func newSystemUpdateHandler(log *slog.Logger, client *http.Client) *systemUpdateHandler {
@@ -73,22 +91,22 @@ func newSystemUpdateHandler(log *slog.Logger, client *http.Client) *systemUpdate
 // plus the host updater's live state when it has reported one.
 // GET /api/v1/system/update/check
 func (h *systemUpdateHandler) check(c *fiber.Ctx) error {
-	st := h.status(c.Context())
+	force := c.Query("refresh") == "1" || c.Query("refresh") == "true"
+	st := h.status(c.Context(), force)
 	// Read the host status live, never from the cache: the app polls this
 	// endpoint while an update is in progress. Stale outcomes are suppressed:
 	// "done" only describes the version now running (and only while it is the
-	// latest), and "failed" matters only while an update is still available.
-	if hs, ok := readHostUpdateStatus(); ok {
+	// latest), "failed" matters only while an update is still available, and
+	// both expire after hostUpdateStatusTTL.
+	if hs, ok := readHostUpdateStatus(); ok && hostUpdateStatusIsFresh(hs) {
+		show := true
 		switch hs.State {
 		case "done":
-			if hs.Version == Version && !st.Available {
-				st.State, st.Message = hs.State, hs.Message
-			}
+			show = hs.Version == Version && !st.Available
 		case "failed":
-			if st.Available {
-				st.State, st.Message = hs.State, hs.Message
-			}
-		default:
+			show = st.Available
+		}
+		if show {
 			st.State, st.Message = hs.State, hs.Message
 		}
 	}
@@ -105,7 +123,7 @@ func (h *systemUpdateHandler) check(c *fiber.Ctx) error {
 // restarts the hub — so this returns as soon as the request is taken, not
 // when the update finishes.
 func (h *systemUpdateHandler) apply(c *fiber.Ctx) error {
-	st := h.status(c.Context())
+	st := h.status(c.Context(), true)
 	if st.Error != "" {
 		return serverError(c, h.log, fmt.Errorf("update check: %s", st.Error))
 	}
@@ -158,9 +176,11 @@ func readHostUpdateStatus() (hostUpdateStatus, bool) {
 	return st, true
 }
 
-func (h *systemUpdateHandler) status(ctx context.Context) updateStatus {
+// status reports the current version and the latest release. The GitHub lookup
+// is cached for an hour; force bypasses the cache for an explicit "Check again".
+func (h *systemUpdateHandler) status(ctx context.Context, force bool) updateStatus {
 	h.mu.Lock()
-	if h.cached != nil && time.Since(h.cachedAt) < time.Hour {
+	if !force && h.cached != nil && time.Since(h.cachedAt) < time.Hour {
 		cached := *h.cached
 		h.mu.Unlock()
 		return cached

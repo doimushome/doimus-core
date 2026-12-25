@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -137,6 +138,59 @@ func TestUpdateApplyWithoutHostWatcherReportsIt(t *testing.T) {
 	}
 }
 
+func readUpdateCheckData(t *testing.T, app *fiber.App, path string) map[string]any {
+	t.Helper()
+	resp := doRequest(t, app, http.MethodGet, path, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: got %d want 200", resp.StatusCode)
+	}
+	data, _ := decodeBody(t, resp)["data"].(map[string]any)
+	return data
+}
+
+func writeUpdateStatus(t *testing.T, body string) {
+	t.Helper()
+	if err := os.WriteFile(config.UpdateStatusPath(), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func updateStatusJSON(state, version, message string, at time.Time) string {
+	return fmt.Sprintf(`{"state":"%s","version":"%s","message":"%s","updated_at":"%s"}`,
+		state, version, message, at.UTC().Format(time.RFC3339))
+}
+
+func TestUpdateCheckForceBypassesTheCache(t *testing.T) {
+	t.Setenv("DOIMUS_DATA", t.TempDir())
+	tag := "v9.9.9"
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"` + tag + `"}`))
+	}))
+	t.Cleanup(gh.Close)
+	h := newSystemUpdateHandler(slog.New(slog.DiscardHandler), gh.Client())
+	h.url = gh.URL
+	app := fiber.New()
+	app.Get("/update/check", h.check)
+
+	latest := func(path string) string {
+		t.Helper()
+		got, _ := readUpdateCheckData(t, app, path)["latest"].(string)
+		return got
+	}
+
+	if got := latest("/update/check"); got != "9.9.9" {
+		t.Fatalf("first check latest = %q; want 9.9.9", got)
+	}
+	tag = "v9.9.10"
+	if got := latest("/update/check"); got != "9.9.9" {
+		t.Fatalf("cached check latest = %q; want cached 9.9.9", got)
+	}
+	if got := latest("/update/check?refresh=1"); got != "9.9.10" {
+		t.Fatalf("forced check latest = %q; want 9.9.10", got)
+	}
+}
+
 func TestUpdateApplyWithoutUpdateAvailable(t *testing.T) {
 	t.Setenv("DOIMUS_DATA", t.TempDir())
 	// Same version as the running binary: nothing to apply.
@@ -153,6 +207,46 @@ func TestUpdateApplyWithoutUpdateAvailable(t *testing.T) {
 	}
 	if _, err := os.Stat(config.UpdateRequestPath()); !os.IsNotExist(err) {
 		t.Errorf("no request flag should be written, stat err = %v", err)
+	}
+}
+
+func TestUpdateCheckShowsFreshTerminalStatusAndDropsStale(t *testing.T) {
+	t.Setenv("DOIMUS_DATA", t.TempDir())
+	app, _ := updateTestApp(t, "v"+Version, 0)
+
+	writeUpdateStatus(t, updateStatusJSON("done", Version, "Updated to version "+Version, time.Now()))
+	if data := readUpdateCheckData(t, app, "/update/check"); data["state"] != "done" {
+		t.Fatalf("fresh done state = %v; want done", data["state"])
+	}
+
+	// The status file persists after an update; an old success must not be
+	// served as if it just happened.
+	old := time.Now().Add(-2 * hostUpdateStatusTTL)
+	writeUpdateStatus(t, updateStatusJSON("done", Version, "Updated to version "+Version, old))
+	if data := readUpdateCheckData(t, app, "/update/check"); data["state"] != nil {
+		t.Fatalf("stale done state should be suppressed, got %v", data["state"])
+	}
+
+	// An outcome with no timestamp cannot be shown to be recent.
+	writeUpdateStatus(t, fmt.Sprintf(`{"state":"done","version":"%s","message":"Updated"}`, Version))
+	if data := readUpdateCheckData(t, app, "/update/check"); data["state"] != nil {
+		t.Fatalf("untimestamped done state should be suppressed, got %v", data["state"])
+	}
+}
+
+func TestUpdateCheckDropsStaleFailedOutcomeWhileUpdateAvailable(t *testing.T) {
+	t.Setenv("DOIMUS_DATA", t.TempDir())
+	app, _ := updateTestApp(t, "v9.9.9", 0)
+
+	writeUpdateStatus(t, updateStatusJSON("failed", "9.9.9", "pull failed", time.Now()))
+	if data := readUpdateCheckData(t, app, "/update/check"); data["state"] != "failed" {
+		t.Fatalf("fresh failed state = %v; want failed", data["state"])
+	}
+
+	old := time.Now().Add(-2 * hostUpdateStatusTTL)
+	writeUpdateStatus(t, updateStatusJSON("failed", "9.9.9", "pull failed", old))
+	if data := readUpdateCheckData(t, app, "/update/check"); data["state"] != nil {
+		t.Fatalf("stale failed state should be suppressed, got %v", data["state"])
 	}
 }
 

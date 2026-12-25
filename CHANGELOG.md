@@ -18,6 +18,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   version and after a successful update, so upgrades no longer leave the
   previous image behind until the card fills up.
 
+## [0.2.7] - 2026-12-25
+
+### Fixed
+
+- The update check no longer reports a host updater `done`/`failed` outcome
+  older than 15 minutes, and passes its `updated_at` through; previously an old
+  persisted result made the app show a stale "Updated to version …" success
+  long after the update had finished. `GET /system/update/check?refresh=1` now
+  bypasses the cached release lookup so the app's "Check again" actually checks.
+
 ## [0.2.6] - 2026-12-25
 
 ### Added
@@ -294,6 +304,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.2.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.7
 [0.2.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.6
 [0.2.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.5
 [0.2.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.4
