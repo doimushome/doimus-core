@@ -259,6 +259,38 @@ jobs:
                 || echo "could not delete artifact ${id}"
             done
 
+  # GHCR keeps every manifest version forever: one push uploads 5 versions
+  # (index + amd64 + arm64 + an attestation each) and every main push leaves
+  # its dev/sha tags behind. Only `latest` is pulled — boards bake the image at
+  # build time — so keep the newest release and dev tags with the manifests
+  # they reference and drop the rest once it is a day old. `always()` so this
+  # still prunes on a run whose build failed.
+  prune-images:
+    needs: [container]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prune stale image versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: doimus-core
+          KEEP_RELEASES: "10"
+          KEEP_DEV: "5"
+          MIN_AGE_HOURS: "24"
+        run: ./scripts/prune-images.sh
+
   # The embedded catalog (backend/internal/catalog/catalog.json) is a generated
   # mirror of doimushome/doimus-plugins' plugins.json. It silently drifted once
   # (19 of 31 plugins), hiding plugins whenever GitHub was unreachable, so this
