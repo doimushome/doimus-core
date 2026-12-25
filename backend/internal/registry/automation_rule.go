@@ -38,6 +38,10 @@ type When struct {
 
 	// MatchMeta filters which device_state changes trigger this rule.
 	MatchMeta map[string]any `json:"match_meta,omitempty"`
+
+	// ForMinutes requires this device_state trigger to stay continuously
+	// satisfied for this many minutes before the rule fires. 0 fires at once.
+	ForMinutes int `json:"for_minutes,omitempty"`
 }
 
 // IsGroup reports whether this When is a group of conditions.
@@ -124,10 +128,13 @@ type AutomationRule struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
-	When    When   `json:"when"`
+	When       When         `json:"when"`
 	Conditions []When       `json:"conditions,omitempty"`
 	Then       []ThenAction `json:"then"`
-	Metadata   RuleMetadata `json:"metadata"`
+	// CooldownMinutes suppresses re-firing the rule for this many minutes
+	// after an execution. 0 means no cooldown.
+	CooldownMinutes int          `json:"cooldown_minutes,omitempty"`
+	Metadata        RuleMetadata `json:"metadata"`
 	CreatedAt  time.Time    `json:"created_at"`
 }
 

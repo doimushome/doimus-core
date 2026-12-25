@@ -128,6 +128,31 @@ func BuiltInTemplates() []*AutomationRule {
 				{Type: "notify", Notify: &NotifyAction{Title: "EV charged to 100%", Body: "Charge complete."}},
 			},
 		},
+		{
+			name: "Door left open while away",
+			when: When{Type: "device_state", DeviceID: "device_placeholder_1", Key: "contact", Change: "becomes", Value: true, ForMinutes: 10},
+			conditions: []When{{Type: "device_state", DeviceID: "device_placeholder_2", Key: "people_home", Change: "becomes", Value: 0}},
+			then: []ThenAction{
+				{Type: "notify", Notify: &NotifyAction{Title: "{{device}} left open", Body: "{{device}} has been open for 10 minutes while nobody is home."}},
+			},
+		},
+		{
+			name: "Lock left unlocked",
+			when: When{Type: "device_state", DeviceID: "device_placeholder_1", Key: "locked", Change: "becomes", Value: false, ForMinutes: 10},
+			conditions: []When{{Type: "device_state", DeviceID: "device_placeholder_2", Key: "people_home", Change: "becomes", Value: 0}},
+			then: []ThenAction{
+				{Type: "notify", Notify: &NotifyAction{Title: "{{device}} still unlocked", Body: "{{device}} has been unlocked for 10 minutes while nobody is home."}},
+				{DeviceType: "lock", State: map[string]any{"locked": true}},
+			},
+		},
+		{
+			name: "Doorbell while away",
+			when: When{Type: "device_state", DeviceID: "device_placeholder_1", Key: "doorbell", Change: "becomes", Value: true},
+			conditions: []When{{Type: "device_state", DeviceID: "device_placeholder_2", Key: "people_home", Change: "becomes", Value: 0}},
+			then: []ThenAction{
+				{Type: "notify", Notify: &NotifyAction{Title: "{{device}} rang", Body: "Someone pressed {{device}} at {{time}} while nobody was home."}},
+			},
+		},
 	}
 
 	rules := make([]*AutomationRule, 0, len(templates))

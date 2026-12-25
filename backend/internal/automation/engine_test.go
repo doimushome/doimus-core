@@ -636,7 +636,7 @@ func TestEngine_ThenAction_ForwardsToPlugin(t *testing.T) {
 
 	// executeRule runs synchronously in-process (only its callers wrap it in a
 	// goroutine), so no sleep is needed.
-	eng.executeRule(rule)
+	eng.executeRule(rule, nil)
 
 	if got := fwd.calls["blind-1"]["position"]; got != 0 {
 		t.Errorf("plugin forward: got %v, want 0", got)

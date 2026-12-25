@@ -74,6 +74,9 @@ func validateAutomationRule(rule *automation.AutomationRule) string {
 	if err := validateWhen(&rule.When); err != "" {
 		return err
 	}
+	if rule.CooldownMinutes < 0 {
+		return "cooldown_minutes must not be negative"
+	}
 	for i := range rule.Conditions {
 		if err := validateCondition(&rule.Conditions[i]); err != "" {
 			return "condition: " + err
@@ -165,6 +168,12 @@ func validateWhen(w *automation.When) string {
 		}
 	case "sunrise", "sunset":
 		// No required fields; offset_minutes is optional.
+	}
+	if w.ForMinutes < 0 {
+		return "for_minutes must not be negative"
+	}
+	if w.ForMinutes > 0 && w.Type != "device_state" {
+		return "for_minutes only applies to device_state triggers"
 	}
 	return ""
 }

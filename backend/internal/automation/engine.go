@@ -61,6 +61,36 @@ type Engine struct {
 	// satisfied on its last evaluation, so it fires only on a false->true
 	// transition (edge) instead of re-firing on every update while it holds.
 	rulePrevSatisfied map[string]bool
+
+	// runtimeMu guards pendingDur and lastFired, which are mutated from timer
+	// callbacks as well as from device-event evaluation.
+	runtimeMu sync.Mutex
+	// pendingDur holds the in-flight for_minutes timer per rule ID.
+	pendingDur map[string]*durationPending
+	// lastFired records when a rule last executed, for cooldown_minutes.
+	lastFired map[string]time.Time
+	// afterFunc schedules a delayed callback; overridable in tests.
+	afterFunc func(time.Duration, func()) timerHandle
+}
+
+// timerHandle is the subset of *time.Timer the engine needs.
+type timerHandle interface {
+	Stop() bool
+}
+
+// durationPending is a rule waiting out a device_state trigger's for_minutes.
+type durationPending struct {
+	deviceID string
+	state    map[string]any
+	timer    timerHandle
+}
+
+// triggerInfo carries the event that fired a rule, for notify interpolation.
+type triggerInfo struct {
+	DeviceName string
+	Key        string
+	Value      string
+	At         time.Time
 }
 
 // NewEngine creates and starts the automation engine, loading rules from the store.
@@ -78,6 +108,11 @@ func NewEngine(store *registry.Store, reg *registry.Registry, hub EventBroadcast
 		cronEntries:       make(map[string]cron.EntryID),
 		sunTimers:         make(map[string]*time.Timer),
 		rulePrevSatisfied: make(map[string]bool),
+		pendingDur:        make(map[string]*durationPending),
+		lastFired:         make(map[string]time.Time),
+		afterFunc: func(d time.Duration, f func()) timerHandle {
+			return time.AfterFunc(d, f)
+		},
 	}
 	if tz != nil {
 		e.timezone = tz
@@ -124,6 +159,7 @@ func (e *Engine) Stop() {
 		delete(e.sunTimers, id)
 	}
 	e.sunMu.Unlock()
+	e.cancelPendingDur("")
 }
 
 // SetCommandForwarder wires the plugin command path so automation actions reach
@@ -203,6 +239,7 @@ func (e *Engine) Create(rule *AutomationRule) error {
 	e.rules[rule.ID] = rule
 	delete(e.rulePrevSatisfied, rule.ID)
 	e.mu.Unlock()
+	e.cancelPendingDur(rule.ID)
 
 	if rule.Enabled && ruleHasSchedule(&rule.When) {
 		e.scheduleRule(rule)
@@ -237,6 +274,7 @@ func (e *Engine) Update(rule *AutomationRule) error {
 	}
 	// A rule may have had a sun trigger that is being changed or removed.
 	e.cancelSun(rule.ID)
+	e.cancelPendingDur(rule.ID)
 	if rule.Enabled && ruleHasSchedule(&rule.When) {
 		e.scheduleRule(rule)
 	}
@@ -269,6 +307,10 @@ func (e *Engine) Delete(id string) error {
 		cancelVal.(context.CancelFunc)()
 	}
 	e.cancelSun(id)
+	e.cancelPendingDur(id)
+	e.runtimeMu.Lock()
+	delete(e.lastFired, id)
+	e.runtimeMu.Unlock()
 	return e.store.DeleteAutomation(id)
 }
 
@@ -305,11 +347,12 @@ func (e *Engine) Toggle(id string) (*AutomationRule, error) {
 	if snapshot.Enabled && ruleHasSchedule(&snapshot.When) {
 		e.scheduleRule(snapshot)
 	} else {
-		// Rule was disabled — cancel any in-flight execution and pending sun timer.
+		// Rule was disabled — cancel any in-flight execution and pending timers.
 		if cancelVal, ok := e.cancelFuncs.Load(id); ok {
 			cancelVal.(context.CancelFunc)()
 		}
 		e.cancelSun(id)
+		e.cancelPendingDur(id)
 	}
 	return snapshot, nil
 }
@@ -343,7 +386,7 @@ func (e *Engine) ManualTrigger(id string, dryRun bool) (*ManualTriggerResult, er
 
 	if !dryRun {
 		snapshot := deepCopyRule(rule)
-		go e.executeRule(snapshot)
+		go e.executeRule(snapshot, nil)
 		result.Executed = true
 	}
 
@@ -375,7 +418,13 @@ func (e *Engine) PruneByDeviceID(deviceID string) {
 	}
 	for _, id := range toPrune {
 		e.cancelSun(id)
+		e.cancelPendingDur(id)
 	}
+	e.runtimeMu.Lock()
+	for _, id := range toPrune {
+		delete(e.lastFired, id)
+	}
+	e.runtimeMu.Unlock()
 }
 
 // whenMatchesDevice checks if a When condition matches the given device for triggering.
@@ -467,32 +516,36 @@ func (e *Engine) EvaluateDeviceChange(deviceID string, newState map[string]any) 
 			states:   map[string]map[string]any{deviceID: newState},
 		}
 		satisfied := e.evalCondition(&rule.When, ctx) && e.evalConditions(rule.Conditions, ctx)
+		wait := e.triggerWaitMinutes(&rule.When, ctx, deviceID, changingDevice)
 
 		// Fire only on a false->true transition of the rule so a threshold
 		// alert (e.g. EV charged to 80%) fires once instead of on every
 		// update while the level still holds. "any"-triggered rules keep
 		// firing on every update, matching their existing semantics.
 		edgeGated := !ruleHasAnyTrigger(&rule.When)
-		fire := satisfied
+		prev := false
 		if edgeGated {
 			e.mu.RLock()
-			prev, hasPrev := e.rulePrevSatisfied[rule.ID]
+			prev = e.rulePrevSatisfied[rule.ID]
 			e.mu.RUnlock()
-			if hasPrev && prev {
-				fire = false
-			}
 		}
 
-		if fire {
-			snapshot := deepCopyRule(rule)
-			go e.executeRule(snapshot)
-		} else {
-			e.saveAndBroadcastLog(registry.ExecutionLogRow{
-				ID:          crypto.RandomID(),
-				RuleID:      rule.ID,
-				TriggeredAt: time.Now(),
-				Outcome:     "condition_skipped",
-			})
+		switch {
+		case !satisfied:
+			// The trigger let go: cancel any pending for_minutes timer.
+			e.cancelPendingDur(rule.ID)
+			e.logOutcome(rule.ID, "condition_skipped")
+		case wait > 0:
+			// The leaf must hold for `wait` minutes: arm once, re-check at fire.
+			e.armPendingDur(rule.ID, deviceID, newState, wait)
+		default:
+			e.cancelPendingDur(rule.ID)
+			now := time.Now()
+			if edgeGated && prev {
+				e.logOutcome(rule.ID, "condition_skipped")
+			} else if e.claimFire(rule, now) {
+				go e.executeRule(deepCopyRule(rule), e.triggerInfoFor(rule, deviceID, newState, now))
+			}
 		}
 
 		if edgeGated {
@@ -504,6 +557,201 @@ func (e *Engine) EvaluateDeviceChange(deviceID string, newState map[string]any) 
 			e.mu.Unlock()
 		}
 	}
+}
+
+// triggerWaitMinutes returns how long a satisfied trigger leaf for this device
+// must hold before the rule fires. 0 means fire immediately (either no leaf
+// declares for_minutes, or an immediately-firing leaf is satisfied).
+func (e *Engine) triggerWaitMinutes(w *When, ctx *evalContext, deviceID string, changingDevice *registry.Device) int {
+	immediate := false
+	wait := 0
+	registry.WalkWhen(w, func(leaf *When) bool {
+		if leaf.Type != "device_state" || leaf.Key == "" {
+			return false
+		}
+		if !e.whenMatchesDevice(leaf, deviceID, changingDevice) {
+			return false
+		}
+		if !e.evalDeviceCondition(leaf, ctx) {
+			return false
+		}
+		if leaf.ForMinutes <= 0 {
+			immediate = true
+			return false
+		}
+		if wait == 0 || leaf.ForMinutes < wait {
+			wait = leaf.ForMinutes
+		}
+		return false
+	})
+	if immediate {
+		return 0
+	}
+	return wait
+}
+
+// armPendingDur starts (or refreshes) the for_minutes timer for a rule. Already
+// armed rules keep their original timer; the captured device state is refreshed
+// so the fire-time re-check sees the latest value.
+func (e *Engine) armPendingDur(ruleID, deviceID string, state map[string]any, minutes int) {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if p, ok := e.pendingDur[ruleID]; ok {
+		if p.deviceID == deviceID {
+			p.state = copyState(state)
+		}
+		return
+	}
+	p := &durationPending{deviceID: deviceID, state: copyState(state)}
+	p.timer = e.afterFunc(time.Duration(minutes)*time.Minute, func() {
+		e.firePendingDur(ruleID)
+	})
+	e.pendingDur[ruleID] = p
+}
+
+// cancelPendingDur stops the pending for_minutes timer for one rule, or every
+// rule when ruleID is empty.
+func (e *Engine) cancelPendingDur(ruleID string) {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if ruleID == "" {
+		for id, p := range e.pendingDur {
+			if p.timer != nil {
+				p.timer.Stop()
+			}
+			delete(e.pendingDur, id)
+		}
+		return
+	}
+	if p, ok := e.pendingDur[ruleID]; ok {
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		delete(e.pendingDur, ruleID)
+	}
+}
+
+// firePendingDur runs when a for_minutes timer elapses: it re-checks that the
+// rule is still enabled and its trigger still satisfied before executing.
+func (e *Engine) firePendingDur(ruleID string) {
+	e.runtimeMu.Lock()
+	p := e.pendingDur[ruleID]
+	delete(e.pendingDur, ruleID)
+	e.runtimeMu.Unlock()
+	if p == nil {
+		return
+	}
+
+	e.mu.RLock()
+	current, ok := e.rules[ruleID]
+	if !ok || !current.Enabled {
+		e.mu.RUnlock()
+		return
+	}
+	snap := deepCopyRule(current)
+	e.mu.RUnlock()
+
+	ctx := &evalContext{deviceID: p.deviceID, states: map[string]map[string]any{p.deviceID: p.state}}
+	satisfied := e.evalCondition(&snap.When, ctx) && e.evalConditions(snap.Conditions, ctx)
+	now := time.Now()
+	if !satisfied {
+		e.logOutcome(snap.ID, "condition_skipped")
+		return
+	}
+	if e.claimFire(snap, now) {
+		go e.executeRule(snap, e.triggerInfoFor(snap, p.deviceID, p.state, now))
+	}
+}
+
+// logOutcome persists and broadcasts an execution log entry for a non-firing
+// outcome (condition skipped or cooldown suppressed).
+func (e *Engine) logOutcome(ruleID, outcome string) {
+	e.saveAndBroadcastLog(registry.ExecutionLogRow{
+		ID:          crypto.RandomID(),
+		RuleID:      ruleID,
+		TriggeredAt: time.Now(),
+		Outcome:     outcome,
+	})
+}
+
+// claimFire enforces a rule's cooldown_minutes: when it may fire it records the
+// fire time and returns true; when suppressed it logs cooldown_skipped.
+func (e *Engine) claimFire(rule *AutomationRule, now time.Time) bool {
+	if e.cooldownBlocked(rule, now) {
+		e.logOutcome(rule.ID, "cooldown_skipped")
+		return false
+	}
+	e.markFired(rule.ID, now)
+	return true
+}
+
+// cooldownBlocked reports whether a rule fired too recently to fire again.
+func (e *Engine) cooldownBlocked(rule *AutomationRule, now time.Time) bool {
+	if rule == nil || rule.CooldownMinutes <= 0 {
+		return false
+	}
+	e.runtimeMu.Lock()
+	last, ok := e.lastFired[rule.ID]
+	e.runtimeMu.Unlock()
+	return ok && now.Sub(last) < time.Duration(rule.CooldownMinutes)*time.Minute
+}
+
+// markFired records the moment a rule last executed, for cooldown accounting.
+func (e *Engine) markFired(ruleID string, now time.Time) {
+	e.runtimeMu.Lock()
+	if e.lastFired == nil {
+		e.lastFired = make(map[string]time.Time)
+	}
+	e.lastFired[ruleID] = now
+	e.runtimeMu.Unlock()
+}
+
+// triggerInfoFor builds the trigger context used by notify interpolation from
+// the device state that fired the rule.
+func (e *Engine) triggerInfoFor(rule *AutomationRule, deviceID string, state map[string]any, now time.Time) *triggerInfo {
+	trig := &triggerInfo{DeviceName: deviceID, At: now}
+	if deviceID != "" {
+		if d, err := e.registry.GetByID(deviceID); err == nil && d != nil && d.Name != "" {
+			trig.DeviceName = d.Name
+		}
+	}
+	ctx := &evalContext{deviceID: deviceID, states: map[string]map[string]any{deviceID: state}}
+	registry.WalkWhen(&rule.When, func(leaf *When) bool {
+		if leaf.Type != "device_state" || leaf.Key == "" {
+			return false
+		}
+		if leaf.DeviceID != "" && leaf.DeviceID != deviceID {
+			return false
+		}
+		if !e.evalDeviceCondition(leaf, ctx) {
+			return false
+		}
+		trig.Key = leaf.Key
+		trig.Value = formatStateValue(state[leaf.Key])
+		return true
+	})
+	return trig
+}
+
+func copyState(state map[string]any) map[string]any {
+	out := make(map[string]any, len(state))
+	for k, v := range state {
+		out[k] = v
+	}
+	return out
+}
+
+func formatStateValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	if b, ok := v.(bool); ok {
+		return strconv.FormatBool(b)
+	}
+	if f, ok := coerce.Float(v); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
 }
 
 // evalContext carries the inputs for evaluating a When tree on the live
@@ -635,8 +883,10 @@ func (e *Engine) saveAndBroadcastLog(entry registry.ExecutionLogRow) {
 	})
 }
 
-// executeRule executes all Then actions for a rule.
-func (e *Engine) executeRule(rule *AutomationRule) {
+// executeRule executes all Then actions for a rule. trig carries the event that
+// fired it for notify interpolation (nil for manual runs and scheduled rules
+// with no device change).
+func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 	// 5-minute overall timeout.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	e.cancelFuncs.Store(rule.ID, cancel)
@@ -652,7 +902,7 @@ func (e *Engine) executeRule(rule *AutomationRule) {
 	})
 
 	for i, action := range rule.Then {
-		if err := e.executeThenAction(ctx, rule, i, action); err != nil {
+		if err := e.executeThenAction(ctx, rule, i, action, trig); err != nil {
 			e.log.Info("automation action cancelled", "id", rule.ID, "action_index", i, "error", err)
 			e.saveAndBroadcastLog(registry.ExecutionLogRow{
 				ID:          crypto.RandomID(),
@@ -713,7 +963,7 @@ func isVirtualDevice(d *registry.Device) bool {
 
 // executeThenAction applies a single ThenAction — either to specific device IDs
 // or to all devices of a given type.
-func (e *Engine) executeThenAction(ctx context.Context, rule *AutomationRule, actionIndex int, action ThenAction) error {
+func (e *Engine) executeThenAction(ctx context.Context, rule *AutomationRule, actionIndex int, action ThenAction, trig *triggerInfo) error {
 	// Check for cancellation.
 	select {
 	case <-ctx.Done():
@@ -723,7 +973,7 @@ func (e *Engine) executeThenAction(ctx context.Context, rule *AutomationRule, ac
 
 	switch action.Type {
 	case "notify":
-		return e.executeNotify(rule, action)
+		return e.executeNotify(rule, action, trig)
 	case "report_state":
 		return e.executeReportState(rule, actionIndex, action)
 	case "wait":
@@ -777,7 +1027,9 @@ func (e *Engine) executeSetDevice(ctx context.Context, rule *AutomationRule, act
 }
 
 // executeNotify delivers a rule's notify action through the configured notifier.
-func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction) error {
+// Title and body may contain {{rule}}, {{device}}, {{key}}, {{value}} and
+// {{time}} placeholders, filled from the trigger that fired the rule.
+func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction, trig *triggerInfo) error {
 	e.mu.RLock()
 	notifier := e.notifier
 	e.mu.RUnlock()
@@ -789,6 +1041,8 @@ func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction) error {
 		}
 		body = action.Notify.Body
 	}
+	title = e.interpolateNotify(title, rule, trig)
+	body = e.interpolateNotify(body, rule, trig)
 
 	if notifier == nil {
 		e.log.Warn("automation notify skipped: no notifier configured",
@@ -797,6 +1051,32 @@ func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction) error {
 	}
 	notifier(title, body)
 	return nil
+}
+
+// interpolateNotify substitutes the supported {{...}} placeholders in a notify
+// title or body. Unknown placeholders are left untouched.
+func (e *Engine) interpolateNotify(text string, rule *AutomationRule, trig *triggerInfo) string {
+	if text == "" || !strings.Contains(text, "{{") {
+		return text
+	}
+	device, key, value, at := "", "", "", ""
+	if trig != nil {
+		device, key, value = trig.DeviceName, trig.Key, trig.Value
+		if !trig.At.IsZero() {
+			at = trig.At.In(e.timezone).Format("15:04")
+		}
+	}
+	name := ""
+	if rule != nil {
+		name = rule.Name
+	}
+	return strings.NewReplacer(
+		"{{rule}}", name,
+		"{{device}}", device,
+		"{{key}}", key,
+		"{{value}}", value,
+		"{{time}}", at,
+	).Replace(text)
 }
 
 // executeWait pauses the rule, cancelled by the execution context so a deleted
@@ -906,14 +1186,12 @@ func (e *Engine) scheduleCronRule(rule *AutomationRule) {
 		// The trigger fired on schedule; the rule still runs only when every
 		// condition holds at fire time.
 		if e.evalConditions(snap.Conditions, &evalContext{}) {
-			e.executeRule(snap)
+			now := time.Now()
+			if e.claimFire(snap, now) {
+				e.executeRule(snap, &triggerInfo{At: now})
+			}
 		} else {
-			e.saveAndBroadcastLog(registry.ExecutionLogRow{
-				ID:          crypto.RandomID(),
-				RuleID:      snap.ID,
-				TriggeredAt: time.Now(),
-				Outcome:     "condition_skipped",
-			})
+			e.logOutcome(snap.ID, "condition_skipped")
 		}
 	})
 	if err != nil {
@@ -1019,14 +1297,12 @@ func (e *Engine) scheduleNextSun(ruleID string, sunWhen When) {
 		e.mu.RUnlock()
 
 		if e.evalConditions(snap.Conditions, &evalContext{}) {
-			e.executeRule(snap)
+			now := time.Now()
+			if e.claimFire(snap, now) {
+				e.executeRule(snap, &triggerInfo{At: now})
+			}
 		} else {
-			e.saveAndBroadcastLog(registry.ExecutionLogRow{
-				ID:          crypto.RandomID(),
-				RuleID:      snap.ID,
-				TriggeredAt: time.Now(),
-				Outcome:     "condition_skipped",
-			})
+			e.logOutcome(snap.ID, "condition_skipped")
 		}
 		e.scheduleNextSun(ruleID, sunWhen)
 	})

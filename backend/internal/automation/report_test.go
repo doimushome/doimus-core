@@ -50,7 +50,7 @@ func TestEngine_ReportStateAction(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0]); err != nil {
+	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0], nil); err != nil {
 		t.Fatalf("executeThenAction: %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestEngine_ReportStateActionStaysSilentWhenNothingMatches(t *testing.T) {
 		},
 	}
 
-	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0]); err != nil {
+	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0], nil); err != nil {
 		t.Fatalf("executeThenAction: %v", err)
 	}
 	if called {
@@ -113,7 +113,7 @@ func TestEngine_ReportStateActionTitleOverride(t *testing.T) {
 		},
 	}
 
-	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0]); err != nil {
+	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0], nil); err != nil {
 		t.Fatalf("executeThenAction: %v", err)
 	}
 	select {
@@ -140,7 +140,7 @@ func TestEngine_ReportStateActionWithoutPayload(t *testing.T) {
 		Then: []ThenAction{{Type: "report_state"}},
 	}
 
-	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0]); err != nil {
+	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0], nil); err != nil {
 		t.Fatalf("a payload-less report must not fail the rule: %v", err)
 	}
 	if called {
@@ -177,7 +177,7 @@ func TestEngine_ReportStateMatchesNumericBool(t *testing.T) {
 	notified := make(chan [2]string, 1)
 	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
 
-	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0]); err != nil {
+	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0], nil); err != nil {
 		t.Fatalf("executeThenAction: %v", err)
 	}
 	select {

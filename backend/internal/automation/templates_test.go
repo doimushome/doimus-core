@@ -4,8 +4,8 @@ import "testing"
 
 func TestBuiltInTemplates_ReturnsAllTemplates(t *testing.T) {
 	templates := BuiltInTemplates()
-	if len(templates) != 15 {
-		t.Fatalf("expected 15 built-in templates, got %d", len(templates))
+	if len(templates) != 18 {
+		t.Fatalf("expected 18 built-in templates, got %d", len(templates))
 	}
 }
 
