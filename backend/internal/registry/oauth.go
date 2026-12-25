@@ -19,6 +19,7 @@ type OAuthProvider struct {
 	ClientSecretEnv  string   `json:"client_secret_env,omitempty"` // SEC-14: env var name holding the secret
 	Scopes           []string `json:"scopes,omitempty"`
 	RedirectURI      string   `json:"redirect_uri,omitempty"`
+	PKCE             bool     `json:"pkce,omitempty"`
 }
 
 // ResolvedClientSecret returns the client secret, preferring the environment variable

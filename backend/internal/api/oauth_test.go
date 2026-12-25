@@ -1,8 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,17 +22,23 @@ import (
 
 func TestOAuthState_GenerateAndConsume(t *testing.T) {
 	os := newOAuthState()
-	nonce := os.generateState("plugin-1")
+	nonce := os.generateState("plugin-1", "https://doimus.com/callback", "verifier-1")
 	if nonce == "" {
 		t.Fatal("expected non-empty state nonce")
 	}
 
-	pluginID, ok := os.consumeState(nonce)
+	entry, ok := os.consumeState(nonce)
 	if !ok {
 		t.Fatal("expected valid state consumption")
 	}
-	if pluginID != "plugin-1" {
-		t.Errorf("pluginID = %q; want %q", pluginID, "plugin-1")
+	if entry.pluginID != "plugin-1" {
+		t.Errorf("pluginID = %q; want %q", entry.pluginID, "plugin-1")
+	}
+	if entry.redirectURI != "https://doimus.com/callback" {
+		t.Errorf("redirectURI = %q; want %q", entry.redirectURI, "https://doimus.com/callback")
+	}
+	if entry.codeVerifier != "verifier-1" {
+		t.Errorf("codeVerifier = %q; want %q", entry.codeVerifier, "verifier-1")
 	}
 
 	// Second consume must fail (one-time use).
@@ -52,7 +60,7 @@ func TestOAuthState_GenerateUniqueness(t *testing.T) {
 	os := newOAuthState()
 	seen := make(map[string]bool)
 	for i := 0; i < 100; i++ {
-		nonce := os.generateState("plugin-x")
+		nonce := os.generateState("plugin-x", "", "")
 		if seen[nonce] {
 			t.Fatal("duplicate nonce generated")
 		}
@@ -65,7 +73,7 @@ func TestOAuthState_Expiry(t *testing.T) {
 		states:   make(map[string]stateEntry),
 		stateTTL: 1 * time.Microsecond, // expiry immediately
 	}
-	nonce := os.generateState("plugin-1")
+	nonce := os.generateState("plugin-1", "", "")
 	time.Sleep(10 * time.Millisecond) // wait past expiry
 
 	_, ok := os.consumeState(nonce)
@@ -80,7 +88,7 @@ func TestOAuthState_CleanupExpired_Manual(t *testing.T) {
 		states:   make(map[string]stateEntry),
 		stateTTL: 1 * time.Microsecond,
 	}
-	os.generateState("stale-entry")
+	os.generateState("stale-entry", "", "")
 	time.Sleep(10 * time.Millisecond)
 
 	// Manually clean expired entries.
@@ -215,6 +223,9 @@ func TestAuthorizeURLHandler_BuildsProviderURL(t *testing.T) {
 	}
 	if q.Get("state") == "" {
 		t.Error("state is empty; want a CSRF nonce")
+	}
+	if q.Get("code_challenge") != "" {
+		t.Errorf("code_challenge = %q; want empty when pkce is off", q.Get("code_challenge"))
 	}
 }
 
@@ -517,11 +528,116 @@ func TestExchangeCode(t *testing.T) {
 
 	result, err := exchangeCode(&registry.OAuthProvider{
 		TokenURL: srv.URL + "/token",
-	}, "the-code")
+	}, "the-code", "", "")
 	if err != nil {
 		t.Fatalf("exchangeCode: %v", err)
 	}
 	if result.AccessToken != "at-exchange" {
 		t.Errorf("AccessToken = %q", result.AccessToken)
+	}
+}
+
+func TestExchangeCode_SendsRedirectURIAndVerifier(t *testing.T) {
+	var gotRedirect, gotVerifier string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("ParseForm: %v", err)
+		}
+		gotRedirect = r.Form.Get("redirect_uri")
+		gotVerifier = r.Form.Get("code_verifier")
+		if r.Form.Get("client_secret") != "" {
+			t.Errorf("client_secret = %q; want empty for a public PKCE client", r.Form.Get("client_secret"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(tokenExchangeResponse{
+			AccessToken:  "at-pkce",
+			RefreshToken: "rt-pkce",
+			TokenType:    "Bearer",
+			ExpiresIn:    3600,
+		})
+	}))
+	defer srv.Close()
+
+	orig := oauthHTTPClient
+	oauthHTTPClient = srv.Client()
+	defer func() { oauthHTTPClient = orig }()
+
+	if _, err := exchangeCode(&registry.OAuthProvider{
+		TokenURL: srv.URL + "/token",
+		ClientID: "doimus-client",
+		PKCE:     true,
+	}, "the-code", "https://doimus.com/callback", "the-verifier"); err != nil {
+		t.Fatalf("exchangeCode: %v", err)
+	}
+	if gotRedirect != "https://doimus.com/callback" {
+		t.Errorf("redirect_uri = %q; want %q", gotRedirect, "https://doimus.com/callback")
+	}
+	if gotVerifier != "the-verifier" {
+		t.Errorf("code_verifier = %q; want %q", gotVerifier, "the-verifier")
+	}
+}
+
+func TestAuthorizeURLHandler_PKCE(t *testing.T) {
+	mgr := newTestManager(t)
+
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "test-pkce")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	manifest := `{"version":"1.0.0","doimus":{"type":"native","oauth":{` +
+		`"authorization_url":"https://auth.example.com/authorize",` +
+		`"token_url":"https://api.example.com/token",` +
+		`"client_id":"public-client",` +
+		`"redirect_uri":"https://doimus.com/callback",` +
+		`"pkce":true,` +
+		`"scopes":["read","activate"]}}}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "package.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write package.json: %v", err)
+	}
+	if _, err := mgr.RegisterLocalPlugins(root); err != nil {
+		t.Fatalf("RegisterLocalPlugins: %v", err)
+	}
+	plugins := mgr.GetAll()
+	if len(plugins) != 1 {
+		t.Fatalf("manager holds %d plugins; want 1", len(plugins))
+	}
+
+	os := newOAuthState()
+	app := fiber.New()
+	app.Get("/auth/authorize-url", authorizeURLHandler(os, newSetupTokens(), mgr, slog.New(slog.DiscardHandler)))
+
+	resp := doRequest(t, app, http.MethodGet, "/auth/authorize-url?plugin_id="+plugins[0].ID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status: got %d want 200 (%v)", resp.StatusCode, decodeBody(t, resp))
+	}
+
+	data := decodeBody(t, resp)["data"].(map[string]any)
+	got, err := url.Parse(data["url"].(string))
+	if err != nil {
+		t.Fatalf("parse authorize URL: %v", err)
+	}
+	q := got.Query()
+	if q.Get("code_challenge_method") != "S256" {
+		t.Errorf("code_challenge_method = %q; want S256", q.Get("code_challenge_method"))
+	}
+	challenge := q.Get("code_challenge")
+	if challenge == "" {
+		t.Fatal("code_challenge is empty; want PKCE challenge")
+	}
+
+	entry, ok := os.consumeState(q.Get("state"))
+	if !ok {
+		t.Fatal("state nonce not stored")
+	}
+	if entry.redirectURI != "https://doimus.com/callback" {
+		t.Errorf("stored redirectURI = %q; want %q", entry.redirectURI, "https://doimus.com/callback")
+	}
+	if entry.codeVerifier == "" {
+		t.Fatal("stored codeVerifier is empty")
+	}
+	sum := sha256.Sum256([]byte(entry.codeVerifier))
+	if want := base64.RawURLEncoding.EncodeToString(sum[:]); challenge != want {
+		t.Errorf("code_challenge = %q; want S256(verifier) = %q", challenge, want)
 	}
 }

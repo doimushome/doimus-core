@@ -2,11 +2,13 @@ package api
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,8 +28,10 @@ type oauthState struct {
 }
 
 type stateEntry struct {
-	pluginID  string
-	createdAt time.Time
+	pluginID     string
+	redirectURI  string
+	codeVerifier string
+	createdAt    time.Time
 }
 
 func newOAuthState() *oauthState {
@@ -54,22 +58,28 @@ func (os *oauthState) cleanupLoop() {
 	}
 }
 
-func (os *oauthState) generateState(pluginID string) string {
+func (os *oauthState) generateState(pluginID, redirectURI, codeVerifier string) string {
 	// Fiber's query/param strings may point into the reusable request buffer;
 	// the state entry outlives the request, so own a copy.
 	pluginID = strings.Clone(pluginID)
+	redirectURI = strings.Clone(redirectURI)
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return ""
 	}
 	nonce := hex.EncodeToString(b)
 	os.mu.Lock()
-	os.states[nonce] = stateEntry{pluginID: pluginID, createdAt: time.Now()}
+	os.states[nonce] = stateEntry{
+		pluginID:     pluginID,
+		redirectURI:  redirectURI,
+		codeVerifier: codeVerifier,
+		createdAt:    time.Now(),
+	}
 	os.mu.Unlock()
 	return nonce
 }
 
-func (os *oauthState) consumeState(state string) (string, bool) {
+func (os *oauthState) consumeState(state string) (stateEntry, bool) {
 	os.mu.Lock()
 	entry, ok := os.states[state]
 	if ok {
@@ -77,12 +87,24 @@ func (os *oauthState) consumeState(state string) (string, bool) {
 	}
 	os.mu.Unlock()
 	if !ok {
-		return "", false
+		return stateEntry{}, false
 	}
 	if time.Since(entry.createdAt) > os.stateTTL {
-		return "", false
+		return stateEntry{}, false
 	}
-	return entry.pluginID, true
+	return entry, true
+}
+
+// generatePKCE returns an RFC 7636 code verifier and its S256 code challenge.
+func generatePKCE() (verifier, challenge string, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	verifier = base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
+	return verifier, challenge, nil
 }
 
 // authorizeURLHandler returns the authorization URL for a plugin's OAuth flow.
@@ -134,11 +156,6 @@ func authorizeURLHandler(oauth *oauthState, setup *setupTokens, mgr *plugin.Mana
 			return badRequest(c, fmt.Sprintf("plugin has no OAuth config: %v", err))
 		}
 
-		state := oauth.generateState(pluginID)
-		if state == "" {
-			return serverError(c, log, fmt.Errorf("failed to generate state nonce"))
-		}
-
 		mode := c.Query("redirect_mode", "deep_link")
 		var redirectURI string
 		switch mode {
@@ -153,6 +170,21 @@ func authorizeURLHandler(oauth *oauthState, setup *setupTokens, mgr *plugin.Mana
 			} else {
 				redirectURI = "doimus://auth/callback"
 			}
+		}
+
+		codeVerifier := ""
+		codeChallenge := ""
+		if provider.PKCE {
+			var err error
+			codeVerifier, codeChallenge, err = generatePKCE()
+			if err != nil {
+				return serverError(c, log, fmt.Errorf("failed to generate PKCE code verifier: %w", err))
+			}
+		}
+
+		state := oauth.generateState(pluginID, redirectURI, codeVerifier)
+		if state == "" {
+			return serverError(c, log, fmt.Errorf("failed to generate state nonce"))
 		}
 
 		authURL := provider.AuthorizationURL
@@ -171,6 +203,10 @@ func authorizeURLHandler(oauth *oauthState, setup *setupTokens, mgr *plugin.Mana
 			authURL += "&scope=" + url.QueryEscape(strings.Join(provider.Scopes, " "))
 		}
 		authURL += "&response_type=code"
+		if codeChallenge != "" {
+			authURL += "&code_challenge=" + url.QueryEscape(codeChallenge)
+			authURL += "&code_challenge_method=S256"
+		}
 
 		log.Debug("OAuth authorize URL generated",
 			"plugin_id", pluginID,
@@ -204,19 +240,19 @@ func oauthExchangeHandler(oauth *oauthState, mgr *plugin.Manager, store *registr
 			return badRequest(c, "code or state too long")
 		}
 
-		pluginID, valid := oauth.consumeState(body.State)
+		entry, valid := oauth.consumeState(body.State)
 		if !valid {
 			log.Warn("OAuth exchange with invalid or expired state")
 			return badRequest(c, "invalid or expired state")
 		}
 
-		if err := exchangeAndSaveTokens(mgr, store, pluginID, body.Code); err != nil {
-			log.Error("OAuth exchange failed", "plugin_id", pluginID, "error", err)
+		if err := exchangeAndSaveTokens(mgr, store, entry.pluginID, body.Code, entry.redirectURI, entry.codeVerifier); err != nil {
+			log.Error("OAuth exchange failed", "plugin_id", entry.pluginID, "error", err)
 			return serverError(c, log, err)
 		}
 
-		log.Info("OAuth tokens saved via exchange", "plugin_id", pluginID)
-		return ok(c, fiber.Map{"status": "ok", "plugin_id": pluginID})
+		log.Info("OAuth tokens saved via exchange", "plugin_id", entry.pluginID)
+		return ok(c, fiber.Map{"status": "ok", "plugin_id": entry.pluginID})
 	}
 }
 
@@ -245,20 +281,20 @@ func oauthCallbackHandler(oauth *oauthState, mgr *plugin.Manager, store *registr
 			return c.Redirect(fmt.Sprintf("doimus://auth?status=error&message=%s", url.QueryEscape("missing code or state")), 302)
 		}
 
-		pluginID, valid := oauth.consumeState(state)
+		entry, valid := oauth.consumeState(state)
 		if !valid {
 			log.Warn("OAuth callback with invalid or expired state")
 			return c.Redirect(fmt.Sprintf("doimus://auth?status=error&message=%s", url.QueryEscape("invalid or expired state")), 302)
 		}
 
-		if err := exchangeAndSaveTokens(mgr, store, pluginID, code); err != nil {
-			log.Error("OAuth token exchange failed", "plugin_id", pluginID, "error", err)
-			return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=error&message=%s", pluginID, url.QueryEscape("token exchange failed")), 302)
+		if err := exchangeAndSaveTokens(mgr, store, entry.pluginID, code, entry.redirectURI, entry.codeVerifier); err != nil {
+			log.Error("OAuth token exchange failed", "plugin_id", entry.pluginID, "error", err)
+			return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=error&message=%s", entry.pluginID, url.QueryEscape("token exchange failed")), 302)
 		}
 
-		log.Info("OAuth tokens saved for plugin", "plugin_id", pluginID)
+		log.Info("OAuth tokens saved for plugin", "plugin_id", entry.pluginID)
 
-		return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=ok", pluginID), 302)
+		return c.Redirect(fmt.Sprintf("doimus://auth?plugin=%s&status=ok", entry.pluginID), 302)
 	}
 }
 
@@ -311,22 +347,30 @@ func doTokenRequest(provider *registry.OAuthProvider, form url.Values) (*tokenEx
 }
 
 // exchangeCode exchanges an authorization code for tokens at the provider's token endpoint.
-func exchangeCode(provider *registry.OAuthProvider, code string) (*tokenExchangeResponse, error) {
+// redirectURI must match the one sent to the authorization endpoint (required by
+// RFC 6749 §4.1.3 and by providers such as Bold); codeVerifier is set for PKCE.
+func exchangeCode(provider *registry.OAuthProvider, code, redirectURI, codeVerifier string) (*tokenExchangeResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
+	if redirectURI != "" {
+		form.Set("redirect_uri", redirectURI)
+	}
+	if codeVerifier != "" {
+		form.Set("code_verifier", codeVerifier)
+	}
 	return doTokenRequest(provider, form)
 }
 
 // exchangeAndSaveTokens exchanges an authorization code for tokens and persists
 // them. Shared by the deep-link exchange and the hub-callback flows.
-func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID, code string) error {
+func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID, code, redirectURI, codeVerifier string) error {
 	provider, err := mgr.GetOAuthProvider(pluginID)
 	if err != nil {
 		return fmt.Errorf("no OAuth config: %w", err)
 	}
 
-	tokens, err := exchangeCode(provider, code)
+	tokens, err := exchangeCode(provider, code, redirectURI, codeVerifier)
 	if err != nil {
 		return fmt.Errorf("token exchange failed: %w", err)
 	}
@@ -342,7 +386,6 @@ func exchangeAndSaveTokens(mgr *plugin.Manager, store *registry.Store, pluginID,
 	}
 	return nil
 }
-
 
 // getOAuthStatusHandler reports whether a plugin is connected.
 // GET /api/v1/auth/oauth/status/:pluginId
