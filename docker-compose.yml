@@ -48,8 +48,14 @@ services:
     # it is supposed to stand in for: a runaway plugin could exhaust the host
     # here while prod would have been killed and restarted. Same values, so a
     # limit that bites in dev bites on the Pi too.
+    #
+    # pids_limit is 2048 rather than 512: the full plugin fleet is ~60 Node
+    # sandboxes (~7-11 threads each) plus the Go runtime (~80) and air (~10),
+    # measured at 549 pids with 59 plugins running. 512 aborted the backend
+    # with `pthread_create failed`, so 2048 gives the fleet headroom while
+    # still capping a runaway plugin.
     mem_limit: 1g
-    pids_limit: 512
+    pids_limit: 2048
 
 volumes:
   doimus-data:
