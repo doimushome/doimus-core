@@ -69,6 +69,9 @@ type SandboxConfig struct {
 
 	// OnDeviceCommand services api.setDeviceValue after the devices:write gate.
 	OnDeviceCommand func(sourcePluginID, deviceID, key string, value any)
+
+	// OnNotification services api.notify after the notifications gate.
+	OnNotification func(pluginID, title, body string, data map[string]string)
 }
 
 // Sandbox is the per-plugin view onto a Host process. It carries the plugin's
@@ -171,23 +174,26 @@ type logSeenEntry struct {
 // incomingMessage is the envelope for messages from Node → Go. Every message
 // names the plugin it came from so the host can route it.
 type incomingMessage struct {
-	Type            string          `json:"type"`
-	PluginID        string          `json:"plugin_id,omitempty"`
-	Device          json.RawMessage `json:"device,omitempty"`
-	DeviceID        string          `json:"device_id,omitempty"`
-	State           map[string]any  `json:"state,omitempty"`
-	Key             string          `json:"key,omitempty"`
-	Value           any             `json:"value,omitempty"`
-	Error           string          `json:"error,omitempty"`
-	Level           string          `json:"level,omitempty"`
-	Message         string          `json:"message,omitempty"`
-	CameraID        string          `json:"camera_id,omitempty"`
-	JpegPath        string          `json:"jpeg_path,omitempty"`
-	ImageKey        string          `json:"image_key,omitempty"`
-	ImageMime       string          `json:"image_mime,omitempty"`
-	ImagePath       string          `json:"image_path,omitempty"`
-	WebrtcSignaling json.RawMessage `json:"webrtc_signaling,omitempty"`
-	Code            string          `json:"code,omitempty"`
+	Type            string            `json:"type"`
+	PluginID        string            `json:"plugin_id,omitempty"`
+	Device          json.RawMessage   `json:"device,omitempty"`
+	DeviceID        string            `json:"device_id,omitempty"`
+	State           map[string]any    `json:"state,omitempty"`
+	Key             string            `json:"key,omitempty"`
+	Value           any               `json:"value,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	Level           string            `json:"level,omitempty"`
+	Message         string            `json:"message,omitempty"`
+	Title           string            `json:"title,omitempty"`
+	Body            string            `json:"body,omitempty"`
+	Data            map[string]string `json:"data,omitempty"`
+	CameraID        string            `json:"camera_id,omitempty"`
+	JpegPath        string            `json:"jpeg_path,omitempty"`
+	ImageKey        string            `json:"image_key,omitempty"`
+	ImageMime       string            `json:"image_mime,omitempty"`
+	ImagePath       string            `json:"image_path,omitempty"`
+	WebrtcSignaling json.RawMessage   `json:"webrtc_signaling,omitempty"`
+	Code            string            `json:"code,omitempty"`
 	// Action/command results (plugin → hub), replying to an outgoing "action"
 	// or "command" message.
 	ActionID  string          `json:"action_id,omitempty"`
@@ -731,6 +737,18 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 		}
 		if s.cfg.OnDeviceCommand != nil {
 			s.cfg.OnDeviceCommand(s.cfg.PluginID, msg.DeviceID, msg.Key, msg.Value)
+		}
+
+	case "notification":
+		if !s.hasPermission("notifications") {
+			s.denyPermission("notify", "notifications")
+			return
+		}
+		if msg.Title == "" && msg.Body == "" {
+			return
+		}
+		if s.cfg.OnNotification != nil {
+			s.cfg.OnNotification(s.cfg.PluginID, msg.Title, msg.Body, msg.Data)
 		}
 
 	case "webrtc_signaling":

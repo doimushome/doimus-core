@@ -152,6 +152,9 @@ const api = {
   updateDeviceImage(deviceId, key, imageBuffer, mime),
   sendWebrtcSignaling(deviceId, data),
 
+  // --- Notifications (require the "notifications" permission) -----------
+  notify(title, body, data),      // push to the user's phone; data: { deviceId } opens that device
+
   // --- Diagnostics -----------------------------------------------------
   reportWarning(code, message),   // structured health warning, surfaced in the app
 
@@ -204,7 +207,8 @@ security control.
 | Capability | Gates |
 |---|---|
 | `camera` | `api.sendMjpegFrame`, `api.updateDeviceImage`, `api.sendWebrtcSignaling` |
-| `voice`, `location`, `storage`, `notifications` | Reserved — no API is gated by these yet |
+| `notifications` | `api.notify` — push a notification to the user's phone |
+| `voice`, `location`, `storage` | Reserved — no API is gated by these yet |
 | `devices:read` | `api.subscribeDeviceEvents` (and the snapshot + event fan-out it enables) |
 | `devices:write` | `api.setDeviceValue` (commands to foreign devices) and `updateDeviceState` aimed at a device the plugin does not own |
 | `devices:virtual` | `api.registerDevice({ …, metadata: { virtual: true } })` |

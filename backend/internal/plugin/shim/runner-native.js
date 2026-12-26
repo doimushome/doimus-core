@@ -269,6 +269,27 @@ function makeApi(pluginId) {
       });
     },
 
+    // Send a push notification to the user's phone (requires notifications).
+    // Title and body are the banner text; optional data travels to the app
+    // (e.g. { deviceId } makes the notification open that device).
+    notify(title, body, data) {
+      if (!requirePermission(pluginId, "notify", "notifications")) return;
+      const message = {
+        type: "notification",
+        plugin_id: pluginId,
+        title: String(title || ""),
+        body: String(body || ""),
+      };
+      if (data && typeof data === "object") {
+        const clean = {};
+        for (const [key, value] of Object.entries(data)) {
+          if (value !== undefined && value !== null) clean[String(key)] = String(value);
+        }
+        if (Object.keys(clean).length > 0) message.data = clean;
+      }
+      send(message);
+    },
+
     // Report a structured health/config warning to the host (e.g. missing vendor
     // API permissions). code is a stable machine identifier, message is
     // user-facing. The host persists it and surfaces it in the mobile app.

@@ -469,6 +469,14 @@ func (s *Store) SetPluginVersion(id, version string) error {
 	return err
 }
 
+// SetPluginPermissions replaces the stored permission keys for a plugin. Used
+// after an update so a manifest that added a capability takes effect without a
+// reinstall.
+func (s *Store) SetPluginPermissions(id, permissionsJSON string) error {
+	_, err := s.db.Exec(`UPDATE plugins SET permissions = ? WHERE id = ?`, permissionsJSON, id)
+	return err
+}
+
 func (s *Store) SetPluginIntegrityHash(id, hash string) error {
 	_, err := s.db.Exec(`UPDATE plugins SET integrity_hash = ? WHERE id = ?`, hash, id)
 	return err

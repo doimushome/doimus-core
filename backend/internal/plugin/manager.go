@@ -400,6 +400,11 @@ type Manager struct {
 	// stopping is set by StopAll so plugin exits during hub shutdown do not
 	// schedule crash restarts.
 	stopping bool
+
+	// notifier delivers plugin-initiated push notifications (api.notify). Wired
+	// at startup to the push relay; nil means plugin notifications are dropped.
+	notifierMu sync.RWMutex
+	notifier   func(pluginID, title, body string, data map[string]string)
 }
 
 // commandStat is one plugin's command delivery counters.
@@ -2295,6 +2300,29 @@ func (m *Manager) Update(id string) (updated *Plugin, err error) {
 	}
 	m.mu.Unlock()
 
+	// Refresh declared permissions from the updated manifest so a capability the
+	// new version adds (e.g. notifications) is granted without a reinstall.
+	if updatedPerms, perr := m.readPluginPermissions(packageName); perr == nil {
+		permJSON, _ := json.Marshal(permission.Keys(updatedPerms))
+		if err := m.store.SetPluginPermissions(id, string(permJSON)); err != nil {
+			m.log.Warn("failed to persist plugin permissions after update",
+				"plugin_id", id,
+				"error", err,
+			)
+		} else {
+			m.mu.Lock()
+			if p, ok := m.plugins[id]; ok {
+				p.Permissions = updatedPerms
+			}
+			m.mu.Unlock()
+		}
+	} else {
+		m.log.Warn("plugin declares invalid permissions after update; keeping the stored set",
+			"plugin_id", id,
+			"error", perr,
+		)
+	}
+
 	if err := m.store.SetPluginVersion(id, installedVersion); err != nil {
 		m.log.Error("failed to persist plugin version after update",
 			"plugin_id", id,
@@ -3042,6 +3070,26 @@ func (m *Manager) SetOAuthTokens(pluginID string, tokens *OAuthTokenData) {
 	}
 }
 
+// SetNotifier wires plugin-initiated push notifications (api.notify) to the hub
+// notifier. Set once at startup, after the push service exists. Without it,
+// plugin notifications are dropped.
+func (m *Manager) SetNotifier(f func(pluginID, title, body string, data map[string]string)) {
+	m.notifierMu.Lock()
+	m.notifier = f
+	m.notifierMu.Unlock()
+}
+
+// handlePluginNotification forwards a notification a plugin emitted via
+// api.notify to the configured notifier.
+func (m *Manager) handlePluginNotification(pluginID, title, body string, data map[string]string) {
+	m.notifierMu.RLock()
+	notify := m.notifier
+	m.notifierMu.RUnlock()
+	if notify != nil {
+		notify(pluginID, title, body, data)
+	}
+}
+
 // startPlugin launches the Node.js sandbox for a plugin.
 func (m *Manager) startPlugin(p *Plugin) error {
 	if p == nil {
@@ -3353,6 +3401,7 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		},
 		OnEventSubscribe: m.deviceSnapshotJSON,
 		OnDeviceCommand:  m.handleDeviceCommand,
+		OnNotification:   m.handlePluginNotification,
 		OnCrash: func(err error) {
 			m.handlePluginFailure(p.ID, err.Error(), "crashed")
 		},

@@ -336,6 +336,12 @@ func main() {
 	pushSvc := pushrelay.New(store, log)
 	defer pushSvc.Stop()
 
+	// Let plugins send push notifications through api.notify (gated by the
+	// notifications permission). Without this, plugin notifications are dropped.
+	mgr.SetNotifier(func(pluginID, title, body string, data map[string]string) {
+		pushSvc.Notify(pushrelay.Notification{Title: title, Body: body, Data: data})
+	})
+
 	if pushSvc.Status().Enabled {
 		go func() {
 			if err := pushSvc.Enroll(context.Background()); err != nil {
