@@ -678,12 +678,31 @@ api.registerDevice({
 | `stepper` | Numeric `−`/`+` buttons; sends `{ key: newValue }` | `key`, `label`, `min?`, `max?`, `min_key?`, `max_key?`, `step` (default 1), `unit?` |
 | `slider` | Numeric slider; sends `{ key: value }` on release | `key`, `label`, `min` (required), `max` (required), `step?`, `unit?` |
 | `segment` | Enumerated picker; sends `{ key: selected.value }` | `key`, `label`, `options: [{ value, label }]` |
-| `button` | Momentary action; tapping sends `{ key: value ?? true }` | `key`, `label`, `icon?`, `value?` (any JSON) |
+| `button` | Momentary action; sends `{ key: value ?? true }` to `onCommand`, or runs the plugin action named `key` when `invoke: "action"` | `key`, `label`, `icon?`, `value?` (any JSON), `primary?`, `invoke?` |
 
 `button` is for commands with no persistent state (charge dock, live-view start/stop,
-intercom unlock). The `key` must be declared in `capabilities` and handled in
-`onCommand`; the plugin typically does not persist it in device state. The optional
-`value` sends arbitrary JSON instead of `true`.
+intercom unlock). When `invoke` is `"action"`, tapping calls the plugin's `onAction`
+handler with the action named `key` and `{ deviceId }` in params — no state key is
+written and nothing lands in the device timeline (use this for transient buttons
+like "Start learning" / "Accept"). Such a row needs no capability. Otherwise the
+`key` must be declared in `capabilities` and handled in `onCommand`; the plugin
+typically does not persist it in device state. The optional `value` sends arbitrary
+JSON instead of `true`. `primary: true` renders the filled accent button (use it for
+the screen's main action — when any descriptor button is present, the intelligence
+sheet demotes the standalone Configure button to secondary).
+
+**`primary_toggle_gate`** (Intelligence detail sheet): disables the primary `on`
+switch until a plugin state key matches, with a hint line underneath:
+
+```json
+"ui": {
+  "primary_toggle_gate": { "state_key": "can_replay", "equals": true, "hint": "Start learning and accept a script to enable replay" },
+  "sections": [ /* ... */ ]
+}
+```
+
+Recompute the `hint` when the blocking reason changes (re-register the device), so it
+names the actual next step instead of a generic message.
 
 A `table` row reads `state[key]` as an array of objects with `room`, `now`, `set`,
 `state`, `valve`, `reading`, `offset` and `detail` strings. The app renders four
