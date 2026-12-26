@@ -93,8 +93,8 @@ type ThenAction struct {
 
 	MatchDeviceMeta map[string]any `json:"match_device_meta,omitempty"`
 
-	Notify *NotifyAction `json:"notify,omitempty"`
-	Wait   *WaitAction   `json:"wait,omitempty"`
+	Notify *NotifyAction      `json:"notify,omitempty"`
+	Wait   *WaitAction        `json:"wait,omitempty"`
 	Report *ReportStateAction `json:"report,omitempty"`
 }
 
@@ -125,17 +125,32 @@ type RuleMetadata struct {
 
 // AutomationRule is a single automation stored in SQLite.
 type AutomationRule struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	Enabled    bool         `json:"enabled"`
 	When       When         `json:"when"`
 	Conditions []When       `json:"conditions,omitempty"`
 	Then       []ThenAction `json:"then"`
 	// CooldownMinutes suppresses re-firing the rule for this many minutes
 	// after an execution. 0 means no cooldown.
-	CooldownMinutes int          `json:"cooldown_minutes,omitempty"`
-	Metadata        RuleMetadata `json:"metadata"`
-	CreatedAt  time.Time    `json:"created_at"`
+	CooldownMinutes int `json:"cooldown_minutes,omitempty"`
+	// NotifyOnRun sends a push notification when this automation runs. Absent
+	// (nil) means true, so notifications are on by default and only a rule
+	// that explicitly sets false opts out. Rules that already carry a notify
+	// or report_state action skip the automatic run notification to avoid
+	// duplicate pushes.
+	NotifyOnRun *bool        `json:"notify_on_run,omitempty"`
+	Metadata    RuleMetadata `json:"metadata"`
+	CreatedAt   time.Time    `json:"created_at"`
+}
+
+// NotifyOnRunEnabled reports whether the automatic run notification is on for
+// this rule. An absent value defaults to true.
+func (r *AutomationRule) NotifyOnRunEnabled() bool {
+	if r == nil || r.NotifyOnRun == nil {
+		return true
+	}
+	return *r.NotifyOnRun
 }
 
 // RuleReferencesDevice reports whether a rule references the given device ID.

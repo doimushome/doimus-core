@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -901,6 +902,11 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 		"rule_name": rule.Name,
 	})
 
+	longRunning := ruleHasAction(rule, "wait")
+	if longRunning {
+		e.notifyRuleRun(rule, automationRunBody("Started", trig, e.timezone))
+	}
+
 	for i, action := range rule.Then {
 		if err := e.executeThenAction(ctx, rule, i, action, trig); err != nil {
 			e.log.Info("automation action cancelled", "id", rule.ID, "action_index", i, "error", err)
@@ -911,6 +917,7 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 				Outcome:     "error",
 				Detail:      err.Error(),
 			})
+			e.notifyRuleRun(rule, "Failed: "+err.Error())
 			return
 		}
 	}
@@ -921,6 +928,57 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 		TriggeredAt: time.Now(),
 		Outcome:     "success",
 	})
+	if longRunning {
+		e.notifyRuleRun(rule, "Finished")
+	} else {
+		e.notifyRuleRun(rule, automationRunBody("Ran", trig, e.timezone))
+	}
+}
+
+// ruleHasAction reports whether the rule carries an action of any given type.
+func ruleHasAction(rule *AutomationRule, types ...string) bool {
+	for _, action := range rule.Then {
+		if slices.Contains(types, action.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+// notifyRuleRun sends the automatic run notification for a rule when enabled.
+// A rule that already sends its own push (notify or report_state) speaks for
+// itself and is skipped to avoid delivering two pushes.
+func (e *Engine) notifyRuleRun(rule *AutomationRule, body string) {
+	if !rule.NotifyOnRunEnabled() || ruleHasAction(rule, "notify", "report_state") {
+		return
+	}
+	e.mu.RLock()
+	notifier := e.notifier
+	e.mu.RUnlock()
+	if notifier == nil {
+		return
+	}
+	title := strings.TrimSpace(rule.Name)
+	if title == "" {
+		title = "Automation"
+	}
+	notifier(title, body)
+}
+
+// automationRunBody builds the run-notification line from the trigger context:
+// "Ran — triggered by Hallway Sensor" for a device trigger, "Ran at 18:00" for
+// a scheduled run, or the bare prefix when there is no context.
+func automationRunBody(prefix string, trig *triggerInfo, tz *time.Location) string {
+	if trig == nil {
+		return prefix
+	}
+	if trig.DeviceName != "" {
+		return prefix + " — triggered by " + trig.DeviceName
+	}
+	if !trig.At.IsZero() {
+		return prefix + " at " + trig.At.In(tz).Format("15:04")
+	}
+	return prefix
 }
 
 // resolveActionTargets returns the device IDs a ThenAction applies to — either
