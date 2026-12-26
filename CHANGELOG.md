@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-26
+
+### Added
+
+- Plugins can send push notifications through the new `api.notify(title, body, data)`
+  (gated by the `notifications` permission), delivered via the hub's push relay;
+  tapping the notification opens the device named in `data.deviceId`. Plugin
+  permissions declared in `package.json` are now refreshed on update, so a
+  capability added by a new version takes effect without reinstalling.
+- Automations notify by default when they run (`notify_on_run`, on unless set to
+  false): one push per run with its trigger context, `Started`/`Finished` for
+  rules with wait actions, and `Failed` on error. Rules that already contain a
+  notify or report_state action keep sending their own message only.
+
 ## [0.3.2] - 2026-12-25
 
 ### Fixed
@@ -350,6 +364,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.3
 [0.3.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.2
 [0.3.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.1
 [0.2.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.2.7
