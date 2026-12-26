@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-26
+
+### Fixed
+
+- Docker `pids_limit` raised from 512 to 2048 (dev and prod) so the full plugin
+  fleet no longer hits the pid ceiling and aborts the hub with
+  `pthread_create failed: Resource temporarily unavailable`.
+
 ## [0.3.3] - 2026-12-26
 
 ### Added
@@ -364,6 +372,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.4
 [0.3.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.3
 [0.3.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.2
 [0.3.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.1
