@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-26
+
+### Added
+
+- Plugin UI descriptor (`metadata.ui`): documented `primary` and `invoke: "action"` on
+  `button` rows, so transient actions call the plugin action directly instead of writing
+  device state and polluting the activity timeline; documented `primary_toggle_gate`,
+  which disables the intelligence detail's primary switch until a plugin state condition
+  holds and shows a hint naming the next step.
+
 ## [0.3.4] - 2026-12-26
 
 ### Fixed
@@ -372,6 +382,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.5
 [0.3.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.4
 [0.3.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.3
 [0.3.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.2
