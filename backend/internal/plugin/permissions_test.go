@@ -252,6 +252,95 @@ func TestPermissions_CameraGateIsEnforcedInGo(t *testing.T) {
 	}
 }
 
+// A plugin whose installed manifest adds a permission must have the stored set
+// refreshed when the sandbox starts. Before this, permissions were only
+// refreshed on update, so a plugin updated under an older hub kept the stale
+// set (and api.notify was denied) until it was updated or reinstalled.
+func TestRefreshPluginPermissions_AddsDeclaredCapability(t *testing.T) {
+	installDir := t.TempDir()
+	pluginDir := filepath.Join(installDir, "doimus-notify-test")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writePackageJSON(t, pluginDir, `{
+		"name": "doimus-notify-test",
+		"version": "0.2.0",
+		"doimus": {"type": "native", "permissions": ["devices:read", "notifications"]}
+	}`)
+
+	m := testManagerWithInstallDir(t, installDir)
+	stale := permission.Resolve([]string{"devices:read", "devices:write"})
+	staleJSON, _ := json.Marshal(permission.Keys(stale))
+	if err := m.store.SavePluginRow(registry.PluginRow{
+		ID:          "p1",
+		PackageName: "doimus-notify-test",
+		DisplayName: "doimus-notify-test",
+		Version:     "0.1.2",
+		Source:      "git",
+		Status:      "running",
+		Enabled:     true,
+		Config:      "{}",
+		Permissions: string(staleJSON),
+	}); err != nil {
+		t.Fatalf("SavePluginRow: %v", err)
+	}
+	p := &Plugin{ID: "p1", PackageName: "doimus-notify-test", Permissions: stale}
+	m.plugins[p.ID] = p
+
+	m.refreshPluginPermissions(p)
+
+	keys := permission.Keys(p.Permissions)
+	if !samePermissionSet(keys, []string{"devices:read", "notifications"}) {
+		t.Fatalf("in-memory permissions = %v; want the manifest's declared set", keys)
+	}
+	row, err := m.store.GetPluginRow("p1")
+	if err != nil {
+		t.Fatalf("GetPluginRow: %v", err)
+	}
+	if got := permission.KeysFromJSON(row.Permissions); !samePermissionSet(got, []string{"devices:read", "notifications"}) {
+		t.Fatalf("stored permissions = %v; want the manifest's declared set", got)
+	}
+}
+
+// An invalid manifest permission declaration must leave the stored set intact
+// rather than stripping capabilities the running plugin was granted.
+func TestRefreshPluginPermissions_InvalidManifestKeepsStoredSet(t *testing.T) {
+	installDir := t.TempDir()
+	pluginDir := filepath.Join(installDir, "doimus-bad-perm")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writePackageJSON(t, pluginDir, `{
+		"name": "doimus-bad-perm",
+		"version": "0.2.0",
+		"doimus": {"type": "native", "permissions": ["teleport"]}
+	}`)
+
+	m := testManagerWithInstallDir(t, installDir)
+	stored := permission.Resolve([]string{"devices:read"})
+	storedJSON, _ := json.Marshal(permission.Keys(stored))
+	if err := m.store.SavePluginRow(registry.PluginRow{
+		ID:          "p2",
+		PackageName: "doimus-bad-perm",
+		DisplayName: "doimus-bad-perm",
+		Version:     "0.1.2",
+		Source:      "git",
+		Status:      "running",
+		Enabled:     true,
+		Config:      "{}",
+		Permissions: string(storedJSON),
+	}); err != nil {
+		t.Fatalf("SavePluginRow: %v", err)
+	}
+	p := &Plugin{ID: "p2", PackageName: "doimus-bad-perm", Permissions: stored}
+
+	m.refreshPluginPermissions(p)
+
+	if got := permission.Keys(p.Permissions); len(got) != 1 || got[0] != "devices:read" {
+		t.Fatalf("permissions = %v; want the stored set preserved on invalid manifest", got)
+	}
+}
+
 // writePackageJSON writes a plugin manifest into dir.
 func writePackageJSON(t *testing.T, dir, body string) {
 	t.Helper()

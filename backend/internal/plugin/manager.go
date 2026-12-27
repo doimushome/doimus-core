@@ -271,6 +271,58 @@ func (m *Manager) readPluginPermissions(packageName string) ([]permission.Permis
 	return permission.Resolve(keys), nil
 }
 
+// refreshPluginPermissions reconciles p.Permissions with the permissions
+// declared by the plugin's installed package.json. Permissions are snapshotted
+// at install/update, so a plugin that gained a capability while the hub was
+// older (or a local plugin whose manifest changed) would otherwise keep the
+// stale set and have the capability silently denied. A manifest read error or
+// invalid declaration leaves the stored set untouched.
+func (m *Manager) refreshPluginPermissions(p *Plugin) {
+	if p == nil {
+		return
+	}
+	fresh, err := m.readPluginPermissions(p.PackageName)
+	if err != nil {
+		m.log.Warn("could not refresh plugin permissions from manifest; keeping stored set",
+			"plugin_id", p.ID,
+			"error", err,
+		)
+		return
+	}
+	if samePermissionSet(permission.Keys(p.Permissions), permission.Keys(fresh)) {
+		return
+	}
+	permJSON, _ := json.Marshal(permission.Keys(fresh))
+	if err := m.store.SetPluginPermissions(p.ID, string(permJSON)); err != nil {
+		m.log.Warn("failed to persist refreshed plugin permissions",
+			"plugin_id", p.ID,
+			"error", err,
+		)
+		return
+	}
+	m.mu.Lock()
+	p.Permissions = fresh
+	m.mu.Unlock()
+}
+
+// samePermissionSet reports whether two permission key lists contain the same
+// set of keys, ignoring order.
+func samePermissionSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(a))
+	for _, key := range a {
+		seen[key] = struct{}{}
+	}
+	for _, key := range b {
+		if _, ok := seen[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // Permissions is the set of capabilities a plugin declares. It always encodes as
 // a JSON array, never null: clients decode the entire plugin list in one go, so a
 // single null here once blanked every plugin in the app. Encoding rather than
@@ -3134,6 +3186,12 @@ func (m *Manager) startPlugin(p *Plugin) error {
 		)
 		return fmt.Errorf("plugin %s integrity check failed: stored=%s current=%s", p.ID, row.IntegrityHash[:8], currentHash[:8])
 	}
+
+	// Reconcile the stored permissions with the installed manifest before the
+	// sandbox reads them: a plugin updated under an older hub (before refresh-
+	// on-update existed) or a local plugin whose manifest changed would
+	// otherwise start with a stale capability set.
+	m.refreshPluginPermissions(p)
 
 	pluginData, dataErr := preparePluginDataDir(m.dataDir, pkgDir)
 	if dataErr != nil {
