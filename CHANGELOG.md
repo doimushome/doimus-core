@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-27
+
+### Fixed
+
+- Plugins whose installed `package.json` declares new permissions keep a stale
+  stored set (for example `notifications` added by a plugin updated under an
+  older hub) and have those capabilities silently denied. Declared permissions
+  are now reconciled from the manifest when a plugin starts, not only on update.
+
 ## [0.3.5] - 2026-12-26
 
 ### Added
@@ -382,6 +391,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.6
 [0.3.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.5
 [0.3.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.4
 [0.3.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.3
