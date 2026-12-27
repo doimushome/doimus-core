@@ -82,23 +82,18 @@ type OWMClient struct {
 	language   string
 	lat        float64
 	lon        float64
-	units      string
 	httpClient *http.Client
 }
 
-func NewOWMClient(apiKey string, lat, lon float64, language, units string) *OWMClient {
+func NewOWMClient(apiKey string, lat, lon float64, language string) *OWMClient {
 	if language == "" {
 		language = "en"
-	}
-	if units == "" {
-		units = "metric"
 	}
 	return &OWMClient{
 		apiKey:     apiKey,
 		language:   language,
 		lat:        lat,
 		lon:        lon,
-		units:      units,
 		httpClient: owmHTTPClient,
 	}
 }
@@ -177,7 +172,9 @@ func (c *OWMClient) FetchAll() (*OWMOneCallResponse, error) {
 	params.Set("lat", fmt.Sprintf("%.4f", c.lat))
 	params.Set("lon", fmt.Sprintf("%.4f", c.lon))
 	params.Set("appid", c.apiKey)
-	params.Set("units", c.units)
+	// Always metric: the hub stores temperatures in Celsius, and the app
+	// converts to the user's scale for display.
+	params.Set("units", "metric")
 	params.Set("lang", c.language)
 
 	var currentResp owmCurrentResponse

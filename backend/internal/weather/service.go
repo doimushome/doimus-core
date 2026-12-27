@@ -55,7 +55,6 @@ type weatherConfig struct {
 	apiKey   string
 	lat, lon float64
 	pollSec  int
-	units    string
 	language string
 }
 
@@ -72,7 +71,6 @@ func (s *Service) loadConfig() (*weatherConfig, error) {
 
 	cfg := &weatherConfig{
 		apiKey:   apiKey,
-		units:    "metric",
 		language: "en",
 		pollSec:  defaultPollInterval,
 	}
@@ -83,9 +81,10 @@ func (s *Service) loadConfig() (*weatherConfig, error) {
 	if lat, lon, ok := s.store.GetHubCoordinates(); ok {
 		cfg.lat, cfg.lon = lat, lon
 	}
-	if v, err := s.store.GetEncryptedConfig("weather_units"); err == nil && v != "" {
-		cfg.units = v
-	}
+	// Weather is always fetched in metric (Celsius) and stored in Celsius:
+	// every intelligence service compares against Celsius thresholds and the
+	// app converts to Fahrenheit for display only. A legacy weather_units
+	// value is deliberately ignored.
 	if v, err := s.store.GetEncryptedConfig("weather_language"); err == nil && v != "" {
 		cfg.language = v
 	}
@@ -169,7 +168,7 @@ func (s *Service) Stop() {
 }
 
 func (s *Service) update(cfg *weatherConfig) error {
-	client := NewOWMClient(cfg.apiKey, cfg.lat, cfg.lon, cfg.language, cfg.units)
+	client := NewOWMClient(cfg.apiKey, cfg.lat, cfg.lon, cfg.language)
 
 	data, err := client.FetchAll()
 	if err != nil {

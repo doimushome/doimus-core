@@ -102,9 +102,6 @@ func TestLoadConfig_APIKeyOnly(t *testing.T) {
 	if cfg.apiKey != "my-key" {
 		t.Errorf("apiKey = %q; want %q", cfg.apiKey, "my-key")
 	}
-	if cfg.units != "metric" {
-		t.Errorf("units = %q; want metric", cfg.units)
-	}
 	if cfg.language != "en" {
 		t.Errorf("language = %q; want en", cfg.language)
 	}
@@ -118,7 +115,6 @@ func TestLoadConfig_AllFields(t *testing.T) {
 		"weather_api_key":      "k",
 		"hub_latitude":         "45.0",
 		"hub_longitude":        "9.0",
-		"weather_units":        "imperial",
 		"weather_language":     "it",
 		"weather_poll_seconds": "60",
 	})}
@@ -131,9 +127,6 @@ func TestLoadConfig_AllFields(t *testing.T) {
 	}
 	if cfg.lon != 9.0 {
 		t.Errorf("lon = %v; want 9.0", cfg.lon)
-	}
-	if cfg.units != "imperial" {
-		t.Errorf("units = %q; want imperial", cfg.units)
 	}
 	if cfg.language != "it" {
 		t.Errorf("language = %q; want it", cfg.language)

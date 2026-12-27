@@ -28,7 +28,6 @@ func TestGetWeatherConfigHandler_ReturnsValues(t *testing.T) {
 		"weather_api_key":      "owm-key",
 		"hub_latitude":         "45.0",
 		"hub_longitude":        "9.0",
-		"weather_units":        "metric",
 		"weather_language":     "it",
 		"weather_poll_seconds": "120",
 	})
@@ -49,8 +48,8 @@ func TestGetWeatherConfigHandler_ReturnsValues(t *testing.T) {
 	if data["latitude"] != "45.000000" {
 		t.Errorf("latitude = %v; want 45.000000", data["latitude"])
 	}
-	if data["units"] != "metric" {
-		t.Errorf("units = %v; want metric", data["units"])
+	if _, ok := data["units"]; ok {
+		t.Errorf("units key should not be exposed: temperatures are stored in Celsius")
 	}
 }
 
@@ -161,9 +160,8 @@ func TestSetWeatherConfigHandler_Saves(t *testing.T) {
 	if lat != "46.000000" {
 		t.Errorf("stored latitude = %q; want 46.000000", lat)
 	}
-	units, _ := store.GetEncryptedConfig("weather_units")
-	if units != "imperial" {
-		t.Errorf("stored units = %q; want imperial", units)
+	if units, _ := store.GetEncryptedConfig("weather_units"); units != "" {
+		t.Errorf("stored units = %q; want empty (Celsius is always stored)", units)
 	}
 	poll, _ := store.GetEncryptedConfig("weather_poll_seconds")
 	if poll != "300" {

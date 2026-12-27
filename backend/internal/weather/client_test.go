@@ -8,15 +8,12 @@ import (
 )
 
 func TestNewOWMClient_Defaults(t *testing.T) {
-	c := NewOWMClient("test-key", 45.0, 9.0, "", "")
+	c := NewOWMClient("test-key", 45.0, 9.0, "")
 	if c.apiKey != "test-key" {
 		t.Errorf("apiKey = %q", c.apiKey)
 	}
 	if c.language != "en" {
 		t.Errorf("language = %q; want en", c.language)
-	}
-	if c.units != "metric" {
-		t.Errorf("units = %q; want metric", c.units)
 	}
 	if c.lat != 45.0 {
 		t.Errorf("lat = %v", c.lat)
@@ -27,10 +24,7 @@ func TestNewOWMClient_Defaults(t *testing.T) {
 }
 
 func TestNewOWMClient_Custom(t *testing.T) {
-	c := NewOWMClient("k", 10.0, 20.0, "it", "imperial")
-	if c.units != "imperial" {
-		t.Errorf("units = %q; want imperial", c.units)
-	}
+	c := NewOWMClient("k", 10.0, 20.0, "it")
 	if c.language != "it" {
 		t.Errorf("language = %q; want it", c.language)
 	}
@@ -69,7 +63,7 @@ func TestFetchAll_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewOWMClient("test-key", 45.0, 9.0, "en", "metric")
+	c := NewOWMClient("test-key", 45.0, 9.0, "en")
 	c.httpClient = srv.Client()
 
 	// Override the URL to hit the test server.

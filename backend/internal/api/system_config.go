@@ -10,7 +10,6 @@ import (
 
 const (
 	configKeyAPIKey      = "weather_api_key"
-	configKeyUnits       = "weather_units"
 	configKeyLanguage    = "weather_language"
 	configKeyPollSeconds = "weather_poll_seconds"
 
@@ -26,12 +25,12 @@ const (
 // Latitude/longitude are the hub's own coordinates (shared with sun position,
 // sunrise/sunset triggers and adaptive lighting) — the weather screen is
 // simply where users set them today. Reads fall back to the legacy weather_*
-// keys; the response shape is unchanged.
+// keys. Temperatures are always stored in Celsius, so there is no units knob:
+// the app converts for display.
 func getWeatherConfigHandler(store *registry.Store) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		apiKey, _ := store.GetEncryptedConfig(configKeyAPIKey)
 		lat, lon, _ := store.GetHubCoordinates()
-		units, _ := store.GetEncryptedConfig(configKeyUnits)
 		language, _ := store.GetEncryptedConfig(configKeyLanguage)
 		pollSec, _ := store.GetEncryptedConfig(configKeyPollSeconds)
 
@@ -44,7 +43,6 @@ func getWeatherConfigHandler(store *registry.Store) fiber.Handler {
 			"api_key":      shownKey,
 			"latitude":     fmt.Sprintf("%.6f", lat),
 			"longitude":    fmt.Sprintf("%.6f", lon),
-			"units":        units,
 			"language":     language,
 			"poll_seconds": pollSec,
 		})
@@ -59,7 +57,6 @@ func setWeatherConfigHandler(store *registry.Store, log *slog.Logger) fiber.Hand
 			APIKey      string  `json:"api_key"`
 			Latitude    float64 `json:"latitude"`
 			Longitude   float64 `json:"longitude"`
-			Units       string  `json:"units"`
 			Language    string  `json:"language"`
 			PollSeconds int     `json:"poll_seconds"`
 		}
@@ -68,7 +65,6 @@ func setWeatherConfigHandler(store *registry.Store, log *slog.Logger) fiber.Hand
 		}
 
 		saves := map[string]string{
-			configKeyUnits:    body.Units,
 			configKeyLanguage: body.Language,
 		}
 		// The sentinel means "the user did not touch the key" — keep the stored
