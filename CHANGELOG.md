@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-27
+
+### Fixed
+
+- Weather was fetched in whatever unit `weather_units` configured (`imperial`
+  stored Fahrenheit values in state typed as Celsius), so the hub's temperature
+  readings and the intelligence services comparing them against Celsius
+  thresholds could be wrong. Weather is now always fetched and stored in
+  Celsius; the app converts for display using the user's temperature scale.
+  The obsolete `units` field was removed from the weather config API.
+
 ## [0.3.6] - 2026-12-27
 
 ### Fixed
@@ -391,6 +402,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.7
 [0.3.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.6
 [0.3.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.5
 [0.3.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.4
