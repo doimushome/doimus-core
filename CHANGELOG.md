@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-28
+
+### Changed
+
+- Scheduled automation run notifications no longer print the hub's clock time
+  (which could disagree with the phone's local time); they now name the trigger
+  instead, e.g. "Ran — triggered by schedule" / "triggered by sunrise".
+
 ## [0.3.7] - 2026-12-27
 
 ### Fixed
@@ -402,6 +410,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.3.8]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.8
 [0.3.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.7
 [0.3.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.6
 [0.3.5]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.5
