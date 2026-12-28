@@ -22,6 +22,27 @@ func seedLamp(t *testing.T, reg *registry.Registry) {
 	}
 }
 
+func TestAutomationRunBody(t *testing.T) {
+	now := time.Date(2026, 12, 28, 18, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		trig *triggerInfo
+		want string
+	}{
+		{"nil trigger", nil, "Ran"},
+		{"device trigger", &triggerInfo{DeviceName: "Hallway Sensor", At: now}, "Ran — triggered by Hallway Sensor"},
+		{"schedule trigger", &triggerInfo{At: now, Source: "schedule"}, "Ran — triggered by schedule"},
+		{"sunrise trigger", &triggerInfo{At: now, Source: "sunrise"}, "Ran — triggered by sunrise"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := automationRunBody("Ran", tc.trig); got != tc.want {
+				t.Fatalf("automationRunBody = %q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEngine_NotifyOnRunDefaultsOn(t *testing.T) {
 	eng, _, _, reg := newTestEngine(t)
 	seedLamp(t, reg)

@@ -92,6 +92,9 @@ type triggerInfo struct {
 	Key        string
 	Value      string
 	At         time.Time
+	// Source names the trigger kind when there is no device behind it, e.g.
+	// "schedule", "sunrise" or "sunset".
+	Source string
 }
 
 // NewEngine creates and starts the automation engine, loading rules from the store.
@@ -904,7 +907,7 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 
 	longRunning := ruleHasAction(rule, "wait")
 	if longRunning {
-		e.notifyRuleRun(rule, automationRunBody("Started", trig, e.timezone))
+		e.notifyRuleRun(rule, automationRunBody("Started", trig))
 	}
 
 	for i, action := range rule.Then {
@@ -931,7 +934,7 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 	if longRunning {
 		e.notifyRuleRun(rule, "Finished")
 	} else {
-		e.notifyRuleRun(rule, automationRunBody("Ran", trig, e.timezone))
+		e.notifyRuleRun(rule, automationRunBody("Ran", trig))
 	}
 }
 
@@ -966,17 +969,18 @@ func (e *Engine) notifyRuleRun(rule *AutomationRule, body string) {
 }
 
 // automationRunBody builds the run-notification line from the trigger context:
-// "Ran — triggered by Hallway Sensor" for a device trigger, "Ran at 18:00" for
-// a scheduled run, or the bare prefix when there is no context.
-func automationRunBody(prefix string, trig *triggerInfo, tz *time.Location) string {
+// "Ran — triggered by Hallway Sensor" for a device trigger, "Ran — triggered by
+// schedule" (or sunrise/sunset) for a timed run, or the bare prefix when there
+// is no context.
+func automationRunBody(prefix string, trig *triggerInfo) string {
 	if trig == nil {
 		return prefix
 	}
 	if trig.DeviceName != "" {
 		return prefix + " — triggered by " + trig.DeviceName
 	}
-	if !trig.At.IsZero() {
-		return prefix + " at " + trig.At.In(tz).Format("15:04")
+	if trig.Source != "" {
+		return prefix + " — triggered by " + trig.Source
 	}
 	return prefix
 }
@@ -1246,7 +1250,7 @@ func (e *Engine) scheduleCronRule(rule *AutomationRule) {
 		if e.evalConditions(snap.Conditions, &evalContext{}) {
 			now := time.Now()
 			if e.claimFire(snap, now) {
-				e.executeRule(snap, &triggerInfo{At: now})
+				e.executeRule(snap, &triggerInfo{At: now, Source: "schedule"})
 			}
 		} else {
 			e.logOutcome(snap.ID, "condition_skipped")
@@ -1357,7 +1361,7 @@ func (e *Engine) scheduleNextSun(ruleID string, sunWhen When) {
 		if e.evalConditions(snap.Conditions, &evalContext{}) {
 			now := time.Now()
 			if e.claimFire(snap, now) {
-				e.executeRule(snap, &triggerInfo{At: now})
+				e.executeRule(snap, &triggerInfo{At: now, Source: sunWhen.Type})
 			}
 		} else {
 			e.logOutcome(snap.ID, "condition_skipped")
