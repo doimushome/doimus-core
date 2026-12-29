@@ -107,6 +107,25 @@ func BuiltInTemplates() []*AutomationRule {
 			},
 		},
 		{
+			// Placeholder 1 is "people-at-home", placeholder 2 the alarm panel.
+			// The notify carries an action button: the hub mints a one-shot token
+			// and arming happens when the user taps "Arm the alarm".
+			name: "Arm the alarm when you leave",
+			when: When{Type: "device_state", DeviceID: "device_placeholder_1", Key: "people_home", Change: "becomes", Value: 0, ForMinutes: 5},
+			conditions: []When{
+				{Type: "device_state", DeviceID: "device_placeholder_2", Key: "on", Change: "becomes", Value: false},
+			},
+			then: []ThenAction{
+				{Type: "notify", Notify: &NotifyAction{
+					Title: "Arm the alarm?",
+					Body:  "Nobody has been home for 5 minutes and the alarm is off.",
+					Actions: []NotifyActionButton{
+						{Title: "Arm the alarm", DeviceIDs: []string{"device_placeholder_2"}, State: map[string]any{"on": true}},
+					},
+				}},
+			},
+		},
+		{
 			name: "EV charge started — set starting level",
 			when: When{Type: "device_state", DeviceID: "device_placeholder_1", Key: "charging", Change: "becomes", Value: true},
 			conditions: []When{{Type: "device_state", DeviceID: "device_placeholder_1", Key: "baseline_known", Change: "becomes", Value: false}},

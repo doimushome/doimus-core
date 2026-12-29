@@ -11,6 +11,7 @@ type When = registry.When
 type ThenAction = registry.ThenAction
 type ReportStateAction = registry.ReportStateAction
 type NotifyAction = registry.NotifyAction
+type NotifyActionButton = registry.NotifyActionButton
 type WaitAction = registry.WaitAction
 type RuleMetadata = registry.RuleMetadata
 type AutomationRule = registry.AutomationRule

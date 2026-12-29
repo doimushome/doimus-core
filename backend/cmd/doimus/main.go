@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -418,8 +419,19 @@ func main() {
 
 	// Let automation "notify" actions deliver through the push relay. Without
 	// this, notify actions are logged and skipped.
-	eng.SetNotifier(func(title, body string) {
-		pushSvc.Notify(pushrelay.Notification{Title: title, Body: body})
+	eng.SetNotifier(func(n automation.Notification) {
+		data := map[string]string{}
+		if len(n.Actions) > 0 {
+			// The app renders the buttons and echoes a button's token back to
+			// POST /api/v1/push/action. The relay inspects this key to enable
+			// actionable notification rendering on both platforms.
+			if encoded, err := json.Marshal(n.Actions); err == nil {
+				data["actions"] = string(encoded)
+			} else {
+				log.Warn("automation notify: encode actions", "error", err)
+			}
+		}
+		pushSvc.Notify(pushrelay.Notification{Title: n.Title, Body: n.Body, Data: data})
 	})
 
 	// ── 8. Fiber app ───────────────────────────────────────────────────────────

@@ -109,6 +109,19 @@ type ReportStateAction struct {
 type NotifyAction struct {
 	Title string `json:"title,omitempty"`
 	Body  string `json:"body,omitempty"`
+	// Actions are optional interactive buttons rendered on the notification.
+	// Tapping one runs its State write on its DeviceIDs once, via a one-shot
+	// token the hub mints when the rule fires.
+	Actions []NotifyActionButton `json:"actions,omitempty"`
+}
+
+// NotifyActionButton is an interactive choice attached to a notify push.
+// DeviceIDs and State define the set_device write it performs, matching the
+// shape of a set_device action.
+type NotifyActionButton struct {
+	Title     string         `json:"title"`
+	DeviceIDs []string       `json:"device_ids,omitempty"`
+	State     map[string]any `json:"state,omitempty"`
 }
 
 // WaitAction pauses a rule for Seconds before running the next action.

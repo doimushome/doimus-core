@@ -36,7 +36,7 @@ func TestEngine_ReportStateAction(t *testing.T) {
 	seedContact(t, reg, "c3", "Front door", false)
 
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Night Check",
@@ -76,7 +76,7 @@ func TestEngine_ReportStateActionStaysSilentWhenNothingMatches(t *testing.T) {
 	seedContact(t, reg, "c1", "Zara window", false)
 
 	called := false
-	eng.SetNotifier(func(_, _ string) { called = true })
+	eng.SetNotifier(func(_ Notification) { called = true })
 
 	rule := &AutomationRule{
 		Name: "Night Check",
@@ -101,7 +101,7 @@ func TestEngine_ReportStateActionTitleOverride(t *testing.T) {
 	seedContact(t, reg, "c1", "Front door", true)
 
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name: "Night Check",
@@ -132,7 +132,7 @@ func TestEngine_ReportStateActionWithoutPayload(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 
 	called := false
-	eng.SetNotifier(func(_, _ string) { called = true })
+	eng.SetNotifier(func(_ Notification) { called = true })
 
 	rule := &AutomationRule{
 		Name: "Night Check",
@@ -175,7 +175,7 @@ func TestEngine_ReportStateMatchesNumericBool(t *testing.T) {
 	}
 
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	if err := eng.executeThenAction(t.Context(), rule, 0, rule.Then[0], nil); err != nil {
 		t.Fatalf("executeThenAction: %v", err)

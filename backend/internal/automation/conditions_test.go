@@ -80,7 +80,7 @@ func TestEngine_NotifyAction(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Alert",

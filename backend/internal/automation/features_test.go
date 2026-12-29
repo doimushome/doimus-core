@@ -21,7 +21,7 @@ func (f *fakeTimer) Stop() bool {
 func TestEngine_ForMinutes_WaitsBeforeFiring(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 	notified := make(chan [2]string, 2)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	var delay time.Duration
 	var fire func()
@@ -68,7 +68,7 @@ func TestEngine_ForMinutes_WaitsBeforeFiring(t *testing.T) {
 func TestEngine_ForMinutes_CancelledWhenConditionClears(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	var fire func()
 	timer := &fakeTimer{}
@@ -106,7 +106,7 @@ func TestEngine_ForMinutes_CancelledWhenConditionClears(t *testing.T) {
 func TestEngine_CooldownBlocksRepeatFire(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 	notified := make(chan [2]string, 3)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:            "Motion alert",
@@ -159,7 +159,7 @@ func TestEngine_NotifyInterpolatesTriggerValues(t *testing.T) {
 	}
 
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Warm room",

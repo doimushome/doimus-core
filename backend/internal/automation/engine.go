@@ -50,7 +50,11 @@ type Engine struct {
 	cancelFuncs sync.Map
 	// notifier delivers automation "notify" actions. Wired at startup to the
 	// push relay; nil means notify actions are logged and skipped.
-	notifier func(title, body string)
+	notifier func(Notification)
+	// pendingActions maps a notification button's one-shot token to the write
+	// it performs. Guarded by actionMu.
+	actionMu       sync.Mutex
+	pendingActions map[string]pushAction
 	// sunLocation returns the hub's coordinates for sunrise/sunset triggers.
 	// nil or ok=false means sun rules cannot be scheduled (logged and skipped).
 	sunLocation func() (lat, lon float64, ok bool)
@@ -114,6 +118,7 @@ func NewEngine(store *registry.Store, reg *registry.Registry, hub EventBroadcast
 		rulePrevSatisfied: make(map[string]bool),
 		pendingDur:        make(map[string]*durationPending),
 		lastFired:         make(map[string]time.Time),
+		pendingActions:    make(map[string]pushAction),
 		afterFunc: func(d time.Duration, f func()) timerHandle {
 			return time.AfterFunc(d, f)
 		},
@@ -179,7 +184,7 @@ func (e *Engine) SetCommandForwarder(f CommandForwarder) {
 // SetNotifier wires automation "notify" actions to the push relay. Set once at
 // startup, after the push service exists. Left unset, notify actions are logged
 // and skipped rather than failing the rule.
-func (e *Engine) SetNotifier(f func(title, body string)) {
+func (e *Engine) SetNotifier(f func(Notification)) {
 	e.mu.Lock()
 	e.notifier = f
 	e.mu.Unlock()
@@ -541,7 +546,13 @@ func (e *Engine) EvaluateDeviceChange(deviceID string, newState map[string]any) 
 			e.logOutcome(rule.ID, "condition_skipped")
 		case wait > 0:
 			// The leaf must hold for `wait` minutes: arm once, re-check at fire.
-			e.armPendingDur(rule.ID, deviceID, newState, wait)
+			// Repeated updates while the same satisfaction spell holds must not
+			// arm a second hold, or the rule would fire another push each time.
+			if edgeGated && prev {
+				e.logOutcome(rule.ID, "condition_skipped")
+			} else {
+				e.armPendingDur(rule.ID, deviceID, newState, wait)
+			}
 		default:
 			e.cancelPendingDur(rule.ID)
 			now := time.Now()
@@ -965,7 +976,7 @@ func (e *Engine) notifyRuleRun(rule *AutomationRule, body string) {
 	if title == "" {
 		title = "Automation"
 	}
-	notifier(title, body)
+	notifier(Notification{Title: title, Body: body})
 }
 
 // automationRunBody builds the run-notification line from the trigger context:
@@ -1106,12 +1117,17 @@ func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction, trig *tr
 	title = e.interpolateNotify(title, rule, trig)
 	body = e.interpolateNotify(body, rule, trig)
 
+	var actions []NotificationAction
+	if action.Notify != nil && len(action.Notify.Actions) > 0 {
+		actions = e.mintPushActions(rule, action.Notify.Actions, trig)
+	}
+
 	if notifier == nil {
 		e.log.Warn("automation notify skipped: no notifier configured",
 			"id", rule.ID, "name", rule.Name)
 		return nil
 	}
-	notifier(title, body)
+	notifier(Notification{Title: title, Body: body, Actions: actions})
 	return nil
 }
 

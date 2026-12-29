@@ -95,7 +95,19 @@ func validateAutomationRule(rule *automation.AutomationRule) string {
 				return "each set_device action must specify a state to set"
 			}
 		case "notify":
-			// No device target or state; the notifier supplies the content.
+			if action.Notify != nil {
+				for _, button := range action.Notify.Actions {
+					if strings.TrimSpace(button.Title) == "" {
+						return "each notify action button must have a title"
+					}
+					if len(button.DeviceIDs) == 0 {
+						return "each notify action button must specify device_ids"
+					}
+					if len(button.State) == 0 {
+						return "each notify action button must specify a state to set"
+					}
+				}
+			}
 		case "report_state":
 			if action.Report == nil || action.Report.Key == "" {
 				return "each report_state action must specify report.key"
@@ -245,6 +257,13 @@ func (h *automationsHandler) validateDeviceIDs(rule *automation.AutomationRule) 
 		for _, id := range action.DeviceIDs {
 			check(id)
 		}
+		if action.Notify != nil {
+			for _, button := range action.Notify.Actions {
+				for _, id := range button.DeviceIDs {
+					check(id)
+				}
+			}
+		}
 	}
 
 	if len(unknowns) > 0 {
@@ -261,6 +280,28 @@ func (h *automationsHandler) validateDeviceIDs(rule *automation.AutomationRule) 
 func (h *automationsHandler) validateActionCapabilities(rule *automation.AutomationRule) string {
 	all := h.reg.GetAll()
 	for _, action := range rule.Then {
+		if action.Type == "notify" {
+			if action.Notify == nil {
+				continue
+			}
+			for _, button := range action.Notify.Actions {
+				for key, value := range button.State {
+					if err := capability.Validate(key, value); err != nil {
+						return "action state: " + err.Error()
+					}
+					for _, id := range button.DeviceIDs {
+						d, err := h.reg.GetByID(id)
+						if err != nil || d == nil {
+							continue
+						}
+						if !slices.Contains(d.Capabilities, key) {
+							return fmt.Sprintf("device %q does not support capability %q", d.Name, key)
+						}
+					}
+				}
+			}
+			continue
+		}
 		if action.Type != "" && action.Type != "set_device" {
 			continue
 		}

@@ -47,7 +47,7 @@ func TestEngine_NotifyOnRunDefaultsOn(t *testing.T) {
 	eng, _, _, reg := newTestEngine(t)
 	seedLamp(t, reg)
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Night lights",
@@ -77,7 +77,7 @@ func TestEngine_NotifyOnRunDisabled(t *testing.T) {
 	eng, _, _, reg := newTestEngine(t)
 	seedLamp(t, reg)
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	off := false
 	rule := &AutomationRule{
@@ -102,7 +102,7 @@ func TestEngine_NotifyOnRunDisabled(t *testing.T) {
 func TestEngine_NotifyOnRunSkipsExplicitNotifyAction(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 	notified := make(chan [2]string, 2)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Explicit notify",
@@ -134,7 +134,7 @@ func TestEngine_NotifyOnRunSkipsReportStateAction(t *testing.T) {
 	eng, _, _, reg := newTestEngine(t)
 	seedLamp(t, reg)
 	notified := make(chan [2]string, 2)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Night report",
@@ -166,7 +166,7 @@ func TestEngine_NotifyOnRunStartedAndFinished(t *testing.T) {
 	eng, _, _, reg := newTestEngine(t)
 	seedLamp(t, reg)
 	notified := make(chan [2]string, 2)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Long run",
@@ -203,7 +203,7 @@ func TestEngine_NotifyOnRunStartedAndFinished(t *testing.T) {
 func TestEngine_NotifyOnRunFailed(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 	notified := make(chan [2]string, 1)
-	eng.SetNotifier(func(title, body string) { notified <- [2]string{title, body} })
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
 
 	rule := &AutomationRule{
 		Name:    "Broken",

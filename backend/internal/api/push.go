@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/doimus/backend/internal/automation"
 	"github.com/doimus/backend/internal/pushrelay"
 	"github.com/gofiber/fiber/v2"
 )
@@ -15,8 +16,9 @@ import (
 // user-visible config form. The hub holds only a key scoped to its own devices,
 // never a fleet-wide credential.
 type pushHandler struct {
-	relay *pushrelay.Client
-	log   *slog.Logger
+	relay  *pushrelay.Client
+	engine *automation.Engine
+	log    *slog.Logger
 }
 
 // getPushConfig returns the push configuration. The relay key is never included.
@@ -166,5 +168,26 @@ func (h *pushHandler) sendPush(c *fiber.Ctx) error {
 		return serverError(c, h.log, err)
 	}
 
+	return ok(c, fiber.Map{"status": "ok"})
+}
+
+// runPushAction resolves and burns a notification action token, running the
+// write the button carried (e.g. arming the alarm). The token is single-use:
+// a repeated tap or retried request answers 410 instead of acting twice.
+// POST /api/v1/push/action
+func (h *pushHandler) runPushAction(c *fiber.Ctx) error {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := c.BodyParser(&body); err != nil {
+		return badRequest(c, "invalid request body")
+	}
+	if body.Token == "" {
+		return badRequest(c, "token is required")
+	}
+	if err := h.engine.ConsumePushAction(body.Token); err != nil {
+		msg := err.Error()
+		return c.Status(fiber.StatusGone).JSON(apiResponse{Error: &msg})
+	}
 	return ok(c, fiber.Map{"status": "ok"})
 }

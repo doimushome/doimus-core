@@ -487,12 +487,13 @@ func SetupRoutes(
 	v1.Post("/plugins/:id/action", plh.pluginAction)
 	// Push — a built-in hub service rather than a plugin, since the relay
 	// credential is a secret that belongs in the encrypted store.
-	ph := &pushHandler{relay: relay, log: log}
+	ph := &pushHandler{relay: relay, engine: eng, log: log}
 	v1.Get("/push/config", ph.getPushConfig)
 	v1.Put("/push/config", ph.setPushConfig)
 	v1.Post("/push/token", ph.registerPushToken)
 	v1.Post("/push/unregister", ph.unregisterPushToken)
 	v1.Post("/push/send", ph.sendPush)
+	v1.Post("/push/action", ph.runPushAction)
 
 	// Automations
 	ah := &automationsHandler{engine: eng, reg: reg, hub: hub, log: log}

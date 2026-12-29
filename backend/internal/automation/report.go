@@ -49,7 +49,7 @@ func (e *Engine) executeReportState(rule *AutomationRule, actionIndex int, actio
 	if action.Report.Title != "" {
 		title = action.Report.Title
 	}
-	notifier(title, reportBody(names))
+	notifier(Notification{Title: title, Body: reportBody(names)})
 	return nil
 }
 
