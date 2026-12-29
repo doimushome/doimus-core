@@ -215,9 +215,6 @@ func (h *pushHandler) runPushAction(c *fiber.Ctx) error {
 	}
 	if !resolved {
 		if lastErr == nil {
-			if h.engine == nil && h.pluginAction == nil {
-				return serverError(c, h.log, fmt.Errorf("automation engine unavailable"))
-			}
 			lastErr = fmt.Errorf("unknown or already used action")
 		}
 		msg := lastErr.Error()
