@@ -37,7 +37,11 @@ type SandboxConfig struct {
 	// NodeHeapMB caps the plugin process's V8 old space. Values <= 0 fall back to
 	// defaultNodeHeapMB.
 	NodeHeapMB int
-	Log        *slog.Logger
+	// NodeSemiSpaceMB caps V8's young-generation semi-space when > 0.
+	NodeSemiSpaceMB int
+	// NodeOptimizeForSize passes --optimize-for-size to V8.
+	NodeOptimizeForSize bool
+	Log                 *slog.Logger
 
 	// FrameStore receives MJPEG frames emitted by camera plugins.
 	FrameStore *MJPEGStore
@@ -70,8 +74,19 @@ type SandboxConfig struct {
 	// OnDeviceCommand services api.setDeviceValue after the devices:write gate.
 	OnDeviceCommand func(sourcePluginID, deviceID, key string, value any)
 
-	// OnNotification services api.notify after the notifications gate.
-	OnNotification func(pluginID, title, body string, data map[string]string)
+	// OnNotification services api.notify after the notifications gate. actions
+	// are the optional interactive buttons the plugin declared for the push.
+	OnNotification func(pluginID, title, body string, data map[string]string, actions []NotificationAction)
+}
+
+// NotificationAction is one optional interactive button on a plugin push.
+// The hub mints the single-use token for it; Action is the plugin's onAction
+// name invoked when the user taps it.
+type NotificationAction struct {
+	Title      string         `json:"title"`
+	Action     string         `json:"action"`
+	Params     map[string]any `json:"params,omitempty"`
+	TTLSeconds int            `json:"ttlSeconds,omitempty"`
 }
 
 // Sandbox is the per-plugin view onto a Host process. It carries the plugin's
@@ -174,26 +189,27 @@ type logSeenEntry struct {
 // incomingMessage is the envelope for messages from Node → Go. Every message
 // names the plugin it came from so the host can route it.
 type incomingMessage struct {
-	Type            string            `json:"type"`
-	PluginID        string            `json:"plugin_id,omitempty"`
-	Device          json.RawMessage   `json:"device,omitempty"`
-	DeviceID        string            `json:"device_id,omitempty"`
-	State           map[string]any    `json:"state,omitempty"`
-	Key             string            `json:"key,omitempty"`
-	Value           any               `json:"value,omitempty"`
-	Error           string            `json:"error,omitempty"`
-	Level           string            `json:"level,omitempty"`
-	Message         string            `json:"message,omitempty"`
-	Title           string            `json:"title,omitempty"`
-	Body            string            `json:"body,omitempty"`
-	Data            map[string]string `json:"data,omitempty"`
-	CameraID        string            `json:"camera_id,omitempty"`
-	JpegPath        string            `json:"jpeg_path,omitempty"`
-	ImageKey        string            `json:"image_key,omitempty"`
-	ImageMime       string            `json:"image_mime,omitempty"`
-	ImagePath       string            `json:"image_path,omitempty"`
-	WebrtcSignaling json.RawMessage   `json:"webrtc_signaling,omitempty"`
-	Code            string            `json:"code,omitempty"`
+	Type            string               `json:"type"`
+	PluginID        string               `json:"plugin_id,omitempty"`
+	Device          json.RawMessage      `json:"device,omitempty"`
+	DeviceID        string               `json:"device_id,omitempty"`
+	State           map[string]any       `json:"state,omitempty"`
+	Key             string               `json:"key,omitempty"`
+	Value           any                  `json:"value,omitempty"`
+	Error           string               `json:"error,omitempty"`
+	Level           string               `json:"level,omitempty"`
+	Message         string               `json:"message,omitempty"`
+	Title           string               `json:"title,omitempty"`
+	Body            string               `json:"body,omitempty"`
+	Data            map[string]string    `json:"data,omitempty"`
+	Actions         []NotificationAction `json:"actions,omitempty"`
+	CameraID        string               `json:"camera_id,omitempty"`
+	JpegPath        string               `json:"jpeg_path,omitempty"`
+	ImageKey        string               `json:"image_key,omitempty"`
+	ImageMime       string               `json:"image_mime,omitempty"`
+	ImagePath       string               `json:"image_path,omitempty"`
+	WebrtcSignaling json.RawMessage      `json:"webrtc_signaling,omitempty"`
+	Code            string               `json:"code,omitempty"`
 	// Action/command results (plugin → hub), replying to an outgoing "action"
 	// or "command" message.
 	ActionID  string          `json:"action_id,omitempty"`
@@ -203,8 +219,11 @@ type incomingMessage struct {
 	// Memory heartbeat (plugin → hub): one reading per process, sent by the
 	// runner. It names no plugin, so the host records it and attributes it to the
 	// process's members rather than routing it.
-	RSS      uint64 `json:"rss,omitempty"`
-	HeapUsed uint64 `json:"heap_used,omitempty"`
+	RSS          uint64 `json:"rss,omitempty"`
+	HeapUsed     uint64 `json:"heap_used,omitempty"`
+	HeapTotal    uint64 `json:"heap_total,omitempty"`
+	External     uint64 `json:"external,omitempty"`
+	ArrayBuffers uint64 `json:"array_buffers,omitempty"`
 }
 
 // outgoingMessage is the envelope for messages from Go → Node.
@@ -748,7 +767,7 @@ func (s *Sandbox) handleMessage(msg incomingMessage) {
 			return
 		}
 		if s.cfg.OnNotification != nil {
-			s.cfg.OnNotification(s.cfg.PluginID, msg.Title, msg.Body, msg.Data)
+			s.cfg.OnNotification(s.cfg.PluginID, msg.Title, msg.Body, msg.Data, msg.Actions)
 		}
 
 	case "webrtc_signaling":

@@ -258,6 +258,8 @@ func main() {
 		cfg.Plugins.InstallDir,
 		config.DataDirectory(),
 		cfg.Plugins.NodeHeapMB,
+		cfg.Plugins.NodeSemiSpaceMB,
+		cfg.Plugins.NodeOptimizeForSize,
 		log,
 	)
 	if err != nil {
@@ -394,6 +396,13 @@ func main() {
 			AllowAllDevices:       cfg.AI.AIAllowAllDevices,
 		}, log.Info)
 		go func(engine *ai.Engine) {
+			// Let plugin startup/initial sync settle first: the model load and
+			// warmup inference compete with 23 plugin processes for a small board's
+			// RAM and CPU. The delay is configurable (ai.warmup_delay_seconds).
+			if delaySeconds := cfg.AI.WarmupDelaySeconds; delaySeconds > 0 {
+				log.Info("AI engine warmup deferred", "delay_seconds", delaySeconds)
+				time.Sleep(time.Duration(delaySeconds) * time.Second)
+			}
 			client, loadErr := ai.DefaultClient(modelPath)
 			if loadErr != nil {
 				log.Warn("AI engine failed to initialize Needle model, voice control unavailable",
@@ -432,6 +441,11 @@ func main() {
 			}
 		}
 		pushSvc.Notify(pushrelay.Notification{Title: n.Title, Body: n.Body, Data: data})
+	})
+	// The hub-wide "Notify when automations run" preference gates only the
+	// automatic run notifications; explicit Notify actions still deliver.
+	eng.SetRunNotificationGate(func() bool {
+		return pushSvc.Prefs().AutomationRunNotificationsEnabled()
 	})
 
 	// ── 8. Fiber app ───────────────────────────────────────────────────────────

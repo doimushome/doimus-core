@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/doimus/backend/internal/automation"
@@ -18,7 +19,11 @@ import (
 type pushHandler struct {
 	relay  *pushrelay.Client
 	engine *automation.Engine
-	log    *slog.Logger
+	// pluginAction resolves a plugin-notification action token (see
+	// plugin.Manager.ConsumePushAction). Tokens unknown to the automation engine
+	// fall through to this resolver.
+	pluginAction func(token string) error
+	log          *slog.Logger
 }
 
 // getPushConfig returns the push configuration. The relay key is never included.
@@ -63,7 +68,13 @@ func (h *pushHandler) setPushConfig(c *fiber.Ctx) error {
 		cfg.Rules = body.Rules
 	}
 	if body.Preferences != nil {
-		cfg.Prefs = *body.Preferences
+		prefs := *body.Preferences
+		// Older app builds do not send the automation-run toggle; keep the stored
+		// value instead of letting their absence reset it back to the default.
+		if prefs.AutomationRunNotifications == nil {
+			prefs.AutomationRunNotifications = cfg.Prefs.AutomationRunNotifications
+		}
+		cfg.Prefs = prefs
 	}
 
 	if err := h.relay.Configure(cfg); err != nil {
@@ -185,8 +196,31 @@ func (h *pushHandler) runPushAction(c *fiber.Ctx) error {
 	if body.Token == "" {
 		return badRequest(c, "token is required")
 	}
-	if err := h.engine.ConsumePushAction(body.Token); err != nil {
-		msg := err.Error()
+
+	resolved := false
+	var lastErr error
+	if h.engine != nil {
+		if err := h.engine.ConsumePushAction(body.Token); err == nil {
+			resolved = true
+		} else {
+			lastErr = err
+		}
+	}
+	if !resolved && h.pluginAction != nil {
+		if err := h.pluginAction(body.Token); err == nil {
+			resolved = true
+		} else {
+			lastErr = err
+		}
+	}
+	if !resolved {
+		if lastErr == nil {
+			if h.engine == nil && h.pluginAction == nil {
+				return serverError(c, h.log, fmt.Errorf("automation engine unavailable"))
+			}
+			lastErr = fmt.Errorf("unknown or already used action")
+		}
+		msg := lastErr.Error()
 		return c.Status(fiber.StatusGone).JSON(apiResponse{Error: &msg})
 	}
 	return ok(c, fiber.Map{"status": "ok"})

@@ -2,7 +2,7 @@ package api
 
 import (
 	"bytes"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +31,7 @@ func newTestManager(t *testing.T) *plugin.Manager {
 		t.Fatalf("registry.NewRegistry: %v", err)
 	}
 	hub := NewHub(slog.New(slog.DiscardHandler))
-	mgr, err := plugin.NewManager(store, reg, hub, "node", t.TempDir(), t.TempDir(), 0, slog.New(slog.DiscardHandler))
+	mgr, err := plugin.NewManager(store, reg, hub, "node", t.TempDir(), t.TempDir(), 0, 0, false, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("plugin.NewManager: %v", err)
 	}

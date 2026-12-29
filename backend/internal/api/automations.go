@@ -394,7 +394,9 @@ func (h *automationsHandler) createAutomation(c *fiber.Ctx) error {
 // updateAutomation replaces an existing rule.
 // PUT /api/v1/automations/:id
 func (h *automationsHandler) updateAutomation(c *fiber.Ctx) error {
-	id := c.Params("id")
+	// c.Params() points into the recycled request buffer, and the rule (including
+	// this ID) is stored in the engine map after the handler returns.
+	id := strings.Clone(c.Params("id"))
 	var rule automation.AutomationRule
 	if err := c.BodyParser(&rule); err != nil {
 		return badRequest(c, "invalid request body")

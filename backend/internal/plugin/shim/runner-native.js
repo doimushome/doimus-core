@@ -72,6 +72,8 @@ setInterval(() => {
     rss: m.rss,
     heap_used: m.heapUsed,
     heap_total: m.heapTotal,
+    external: m.external,
+    array_buffers: m.arrayBuffers,
   });
 }, 30000).unref();
 
@@ -271,8 +273,11 @@ function makeApi(pluginId) {
 
     // Send a push notification to the user's phone (requires notifications).
     // Title and body are the banner text; optional data travels to the app
-    // (e.g. { deviceId } makes the notification open that device).
-    notify(title, body, data) {
+    // (e.g. { deviceId } makes the notification open that device). Optional
+    // options.actions adds up to two buttons ({ title, action, params?,
+    // ttlSeconds? }); tapping one calls this plugin's onAction(action, params)
+    // through the hub. The action stays internal unless the manifest declares it.
+    notify(title, body, data, options) {
       if (!requirePermission(pluginId, "notify", "notifications")) return;
       const message = {
         type: "notification",
@@ -283,9 +288,27 @@ function makeApi(pluginId) {
       if (data && typeof data === "object") {
         const clean = {};
         for (const [key, value] of Object.entries(data)) {
+          if (key === "actions") continue;
           if (value !== undefined && value !== null) clean[String(key)] = String(value);
         }
         if (Object.keys(clean).length > 0) message.data = clean;
+      }
+      if (options && typeof options === "object" && Array.isArray(options.actions)) {
+        const actions = [];
+        for (const raw of options.actions.slice(0, 2)) {
+          if (!raw || typeof raw !== "object") continue;
+          const titleText = String(raw.title || "").trim();
+          const action = String(raw.action || "").trim();
+          if (!titleText || !action) continue;
+          const entry = { title: titleText, action };
+          if (raw.params && typeof raw.params === "object" && !Array.isArray(raw.params)) {
+            entry.params = raw.params;
+          }
+          const ttl = Number(raw.ttlSeconds);
+          if (Number.isFinite(ttl) && ttl > 0) entry.ttlSeconds = Math.floor(ttl);
+          actions.push(entry);
+        }
+        if (actions.length > 0) message.actions = actions;
       }
       send(message);
     },

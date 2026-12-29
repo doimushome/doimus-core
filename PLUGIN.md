@@ -153,7 +153,7 @@ const api = {
   sendWebrtcSignaling(deviceId, data),
 
   // --- Notifications (require the "notifications" permission) -----------
-  notify(title, body, data),      // push to the user's phone; data: { deviceId } opens that device
+  notify(title, body, data, options), // push to the user's phone; data: { deviceId } opens that device
 
   // --- Diagnostics -----------------------------------------------------
   reportWarning(code, message),   // structured health warning, surfaced in the app
@@ -175,6 +175,13 @@ const api = {
 - Handlers are **single-slot**: a new `onCommand`/`onAction`/`onDeviceEvent` replaces
   the previous one. Call the returned disposer in `stop()` so a torn-down plugin stops
   receiving calls.
+- `notify(title, body, data, options)` — optional `options.actions` adds up to two
+  interactive buttons on the push: `[{ title, action, params?, ttlSeconds? }]`. Tapping a
+  button calls the plugin's `onAction(action, params)` through the hub (the app posts the
+  button's one-shot token to `POST /api/v1/push/action`). The hub mints and stores every
+  token server-side; a token is single-use and expires after `ttlSeconds` (default 1 h,
+  capped at 24 h). Actions used only by a notification stay internal — do not declare
+  them in the manifest unless they should also appear as a user-facing card/button.
 
 **Important**: `api.log` is both a function AND an object with named methods. Plugins using either convention work.
 

@@ -313,7 +313,7 @@ func (c *Client) Configure(cfg Config) error {
 	// Preferences survive disabling on purpose: switching push off and back on
 	// should not silently reset what the user chose to be notified about.
 	prefs := cfg.Prefs
-	if len(prefs.MutedDevices) > 0 || len(prefs.Categories) > 0 || prefs.QuietHours.Enabled || prefs.AwayOnly {
+	if len(prefs.MutedDevices) > 0 || len(prefs.Categories) > 0 || prefs.QuietHours.Enabled || prefs.AwayOnly || prefs.AutomationRunNotifications != nil {
 		encoded, err := json.Marshal(prefs)
 		if err != nil {
 			return fmt.Errorf("encode preferences: %w", err)

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,38 @@ func TestUnregisterPushTokenRequiresTokenAndPlatform(t *testing.T) {
 		t.Fatalf("missing platform status = %d; want 400", resp.StatusCode)
 	}
 	resp = doRequest(t, app, http.MethodPost, "/push/unregister", map[string]string{"platform": "ios"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing token status = %d; want 400", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestRunPushActionFallsBackToPluginToken(t *testing.T) {
+	h := &pushHandler{
+		log: slog.New(slog.DiscardHandler),
+		pluginAction: func(token string) error {
+			if token == "act_plugin" {
+				return nil
+			}
+			return errors.New("unknown or already used action")
+		},
+	}
+	app := fiber.New()
+	app.Post("/push/action", h.runPushAction)
+
+	resp := doRequest(t, app, http.MethodPost, "/push/action", map[string]string{"token": "act_plugin"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plugin token status = %d; want 200", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = doRequest(t, app, http.MethodPost, "/push/action", map[string]string{"token": "act_unknown"})
+	if resp.StatusCode != http.StatusGone {
+		t.Fatalf("unknown token status = %d; want 410", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = doRequest(t, app, http.MethodPost, "/push/action", map[string]string{})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("missing token status = %d; want 400", resp.StatusCode)
 	}

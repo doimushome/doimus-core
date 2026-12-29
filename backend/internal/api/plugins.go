@@ -607,6 +607,9 @@ func (h *pluginsHandler) getPluginHealth(c *fiber.Ctx) error {
 	if sample, found := h.manager.PluginMemory(p.ID); found {
 		health["memory_rss_bytes"] = sample.RSS
 		health["memory_heap_used_bytes"] = sample.HeapUsed
+		health["memory_heap_total_bytes"] = sample.HeapTotal
+		health["memory_external_bytes"] = sample.External
+		health["memory_array_buffers_bytes"] = sample.ArrayBuffers
 		health["host_plugins"] = []string{sample.Package}
 	}
 

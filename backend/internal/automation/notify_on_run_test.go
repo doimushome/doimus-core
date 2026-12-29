@@ -200,6 +200,58 @@ func TestEngine_NotifyOnRunStartedAndFinished(t *testing.T) {
 	}
 }
 
+func TestEngine_RunNotificationGateSuppressesAutomaticRunPush(t *testing.T) {
+	eng, _, _, reg := newTestEngine(t)
+	seedLamp(t, reg)
+	notified := make(chan [2]string, 1)
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
+	eng.SetRunNotificationGate(func() bool { return false })
+
+	rule := &AutomationRule{
+		Name:    "Night lights",
+		Enabled: true,
+		When:    When{Type: "device_state", DeviceID: "sensor-1", Key: "motion", Change: "becomes", Value: true},
+		Then:    []ThenAction{{DeviceIDs: []string{"lamp-1"}, State: map[string]any{"on": true}}},
+	}
+	if err := eng.Create(rule); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	eng.EvaluateDeviceChange("sensor-1", map[string]any{"motion": true})
+
+	select {
+	case got := <-notified:
+		t.Fatalf("run notification sent despite the hub-wide gate: %v", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestEngine_RunNotificationGateLeavesExplicitNotifyActionAlone(t *testing.T) {
+	eng, _, _, _ := newTestEngine(t)
+	notified := make(chan [2]string, 1)
+	eng.SetNotifier(func(n Notification) { notified <- [2]string{n.Title, n.Body} })
+	eng.SetRunNotificationGate(func() bool { return false })
+
+	rule := &AutomationRule{
+		Name:    "Explicit notify",
+		Enabled: true,
+		When:    When{Type: "device_state", DeviceID: "sensor-1", Key: "motion", Change: "becomes", Value: true},
+		Then:    []ThenAction{{Type: "notify", Notify: &NotifyAction{Title: "Motion", Body: "Kitchen"}}},
+	}
+	if err := eng.Create(rule); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	eng.EvaluateDeviceChange("sensor-1", map[string]any{"motion": true})
+
+	select {
+	case got := <-notified:
+		if got[0] != "Motion" || got[1] != "Kitchen" {
+			t.Fatalf("unexpected notification: %v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("explicit notify action must still deliver when run notifications are off")
+	}
+}
+
 func TestEngine_NotifyOnRunFailed(t *testing.T) {
 	eng, _, _, _ := newTestEngine(t)
 	notified := make(chan [2]string, 1)

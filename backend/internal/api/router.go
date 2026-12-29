@@ -201,7 +201,7 @@ var PoweroffCh = make(chan struct{}, 1)
 
 // Version is the Doimus backend version. Overridden via ldflags during release builds.
 // Default: 0.0.0-dev for local development.
-var Version = "0.3.8"
+var Version = "0.3.9"
 
 const (
 	jwtExpiry    = 30 * 24 * time.Hour
@@ -487,7 +487,7 @@ func SetupRoutes(
 	v1.Post("/plugins/:id/action", plh.pluginAction)
 	// Push — a built-in hub service rather than a plugin, since the relay
 	// credential is a secret that belongs in the encrypted store.
-	ph := &pushHandler{relay: relay, engine: eng, log: log}
+	ph := &pushHandler{relay: relay, engine: eng, pluginAction: mgr.ConsumePushAction, log: log}
 	v1.Get("/push/config", ph.getPushConfig)
 	v1.Put("/push/config", ph.setPushConfig)
 	v1.Post("/push/token", ph.registerPushToken)

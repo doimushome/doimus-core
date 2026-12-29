@@ -11,6 +11,54 @@ import (
 	"github.com/doimus/backend/internal/registry"
 )
 
+func TestAutomationRunNotificationsDefaultOnAndRoundTrip(t *testing.T) {
+	var prefs Preferences
+	if !prefs.AutomationRunNotificationsEnabled() {
+		t.Fatal("absent automation_run_notifications must default to on")
+	}
+
+	off := false
+	prefs.AutomationRunNotifications = &off
+	if prefs.AutomationRunNotificationsEnabled() {
+		t.Fatal("explicit automation_run_notifications=false must disable run notifications")
+	}
+
+	data, err := json.Marshal(prefs)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded Preferences
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded.AutomationRunNotificationsEnabled() {
+		t.Fatal("automation_run_notifications=false did not survive JSON round-trip")
+	}
+
+	var older Preferences
+	if err := json.Unmarshal([]byte(`{"muted_devices":[],"categories":{},"away_only":false}`), &older); err != nil {
+		t.Fatalf("unmarshal legacy preferences: %v", err)
+	}
+	if !older.AutomationRunNotificationsEnabled() {
+		t.Fatal("legacy preferences without the field must default to on")
+	}
+}
+
+func TestConfigurePersistsAutomationRunNotificationOptOut(t *testing.T) {
+	c := newTestClient(t)
+	off := false
+	if err := c.Configure(Config{
+		Enabled:  true,
+		RelayURL: "https://relay.example",
+		Prefs:    Preferences{AutomationRunNotifications: &off},
+	}); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	if c.Prefs().AutomationRunNotificationsEnabled() {
+		t.Fatal("configure dropped the automation-run opt-out")
+	}
+}
+
 func TestEffectiveRulesCompilesEnabledCategories(t *testing.T) {
 	c := newTestClient(t)
 

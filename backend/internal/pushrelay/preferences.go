@@ -62,6 +62,21 @@ type Preferences struct {
 	// presence sensors as the source of truth. Safety keys and while-home
 	// alerts (doorbell, contact, locked) still fire.
 	AwayOnly bool `json:"away_only"`
+
+	// AutomationRunNotifications sends the automatic "automation ran" push when
+	// an automation fires. Absent (nil) means on; an individual automation can
+	// still opt out with its notify_on_run flag, and rules with their own
+	// notify/report action never get the automatic run notification anyway.
+	AutomationRunNotifications *bool `json:"automation_run_notifications,omitempty"`
+}
+
+// AutomationRunNotificationsEnabled reports whether automatic run notifications
+// are on for this hub. An absent value defaults to true.
+func (p Preferences) AutomationRunNotificationsEnabled() bool {
+	if p.AutomationRunNotifications == nil {
+		return true
+	}
+	return *p.AutomationRunNotifications
 }
 
 // QuietHours is a daily window during which notifications are silenced, e.g.

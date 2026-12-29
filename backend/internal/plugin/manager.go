@@ -398,17 +398,19 @@ type Manager struct {
 	dataDir          string
 	// installDeps installs a plugin's JS dependencies. A seam so the tests
 	// can assert the layout without running npm.
-	installDeps      func(pluginDir string, pinned bool) ([]byte, error)
-	nodeHeapMB       int // per-plugin V8 old-space cap; 0 = package default
-	log              *slog.Logger
-	pendingUpdates   map[string][]map[string]any // deviceID → buffered state updates received before registration
-	lastErrorRestart map[string]time.Time        // pluginID → last error-triggered restart time
-	pkgJSONCache     sync.Map                    // packageName → packageJSONCacheEntry (parsed package.json, keyed on size+mtime)
-	FrameStore       *MJPEGStore                 // shared MJPEG frame store for camera plugins
-	ImageStore       *ImageStore                 // shared static image store for device images
-	updateMu         sync.Mutex                  // serializes plugin updates to prevent concurrent git pulls
-	updateCheckMu    sync.Mutex                  // guards updateChecks (see update_check.go)
-	updateChecks     map[string]updateCheckEntry // pluginID → cached remote-HEAD comparison
+	installDeps         func(pluginDir string, pinned bool) ([]byte, error)
+	nodeHeapMB          int // per-plugin V8 old-space cap; 0 = package default
+	nodeSemiSpaceMB     int // per-plugin V8 young semi-space cap; 0 = disabled
+	nodeOptimizeForSize bool
+	log                 *slog.Logger
+	pendingUpdates      map[string][]map[string]any // deviceID → buffered state updates received before registration
+	lastErrorRestart    map[string]time.Time        // pluginID → last error-triggered restart time
+	pkgJSONCache        sync.Map                    // packageName → packageJSONCacheEntry (parsed package.json, keyed on size+mtime)
+	FrameStore          *MJPEGStore                 // shared MJPEG frame store for camera plugins
+	ImageStore          *ImageStore                 // shared static image store for device images
+	updateMu            sync.Mutex                  // serializes plugin updates to prevent concurrent git pulls
+	updateCheckMu       sync.Mutex                  // guards updateChecks (see update_check.go)
+	updateChecks        map[string]updateCheckEntry // pluginID → cached remote-HEAD comparison
 
 	// lastInboundState caches the canonical JSON of the most recent state payload
 	// received from a plugin, keyed by deviceID. Used to short-circuit
@@ -457,6 +459,25 @@ type Manager struct {
 	// at startup to the push relay; nil means plugin notifications are dropped.
 	notifierMu sync.RWMutex
 	notifier   func(pluginID, title, body string, data map[string]string)
+
+	// pendingPushActions maps a plugin notification button's one-shot token to
+	// the plugin action it runs. Guarded by pushActionMu.
+	pushActionMu       sync.Mutex
+	pendingPushActions map[string]pendingPluginPushAction
+}
+
+type pendingPluginPushAction struct {
+	pluginID  string
+	action    string
+	params    map[string]any
+	expiresAt time.Time
+}
+
+// notificationActionButton is the client-facing button shape the push relay
+// renders; the token is opaque and resolved by ConsumePushAction.
+type notificationActionButton struct {
+	Title string `json:"title"`
+	Token string `json:"token"`
 }
 
 // commandStat is one plugin's command delivery counters.
@@ -475,6 +496,13 @@ const (
 	// late re-registration. The sweep runs once at boot, so the plugin needs
 	// only minutes; an old room must not be resurrected on an unrelated device.
 	staleRoomMemory = 10 * time.Minute
+
+	// Plugin notification actions are single-use and time-bounded, mirroring the
+	// automation push-action policy. A plugin may request a shorter or longer
+	// TTL (e.g. an away prompt that auto-resolves hours later) within the cap.
+	defaultPluginPushActionTTL   = time.Hour
+	maxPluginPushActionTTL       = 24 * time.Hour
+	maxPluginNotificationActions = 2
 )
 
 type removedDeviceRoom struct {
@@ -661,7 +689,7 @@ func (m *Manager) checkPluginLiveness() {
 			continue
 		}
 		host.SampleCPU()
-		_, _, at := host.MemSample()
+		_, _, _, _, _, at := host.MemSample()
 		last := at
 		if last.IsZero() {
 			last = e.started
@@ -977,27 +1005,31 @@ func NewManager(
 	installDir string,
 	dataDir string,
 	nodeHeapMB int,
+	nodeSemiSpaceMB int,
+	nodeOptimizeForSize bool,
 	log *slog.Logger,
 ) (*Manager, error) {
 	sweepStaleHostDirs(log)
 	m := &Manager{
-		plugins:          make(map[string]*Plugin),
-		sandboxes:        make(map[string]*Sandbox),
-		store:            store,
-		reg:              reg,
-		hub:              hub,
-		nodePath:         nodePath,
-		installDir:       installDir,
-		dataDir:          dataDir,
-		nodeHeapMB:       nodeHeapMB,
-		log:              log,
-		pendingUpdates:   make(map[string][]map[string]any),
-		lastErrorRestart: make(map[string]time.Time),
-		FrameStore:       NewMJPEGStore(),
-		ImageStore:       NewImageStore(dataDir),
-		lastInboundState: make(map[string]string),
-		sessionDevices:   make(map[string]bool),
-		logWriter:        newPluginLogWriter(store, log),
+		plugins:             make(map[string]*Plugin),
+		sandboxes:           make(map[string]*Sandbox),
+		store:               store,
+		reg:                 reg,
+		hub:                 hub,
+		nodePath:            nodePath,
+		installDir:          installDir,
+		dataDir:             dataDir,
+		nodeHeapMB:          nodeHeapMB,
+		nodeSemiSpaceMB:     nodeSemiSpaceMB,
+		nodeOptimizeForSize: nodeOptimizeForSize,
+		log:                 log,
+		pendingUpdates:      make(map[string][]map[string]any),
+		lastErrorRestart:    make(map[string]time.Time),
+		FrameStore:          NewMJPEGStore(),
+		ImageStore:          NewImageStore(dataDir),
+		lastInboundState:    make(map[string]string),
+		sessionDevices:      make(map[string]bool),
+		logWriter:           newPluginLogWriter(store, log),
 	}
 
 	rows, err := store.GetAllPluginRows()
@@ -1807,11 +1839,14 @@ func (m *Manager) GetAll() []*Plugin {
 // plugin it runs. One process serves one plugin, so a reading is attributed to
 // that plugin.
 type HostMemorySample struct {
-	PluginID  string
-	Package   string
-	RSS       uint64
-	HeapUsed  uint64
-	SampledAt time.Time
+	PluginID     string
+	Package      string
+	RSS          uint64
+	HeapUsed     uint64
+	HeapTotal    uint64
+	External     uint64
+	ArrayBuffers uint64
+	SampledAt    time.Time
 }
 
 // HostMemorySamples returns the latest memory reading for every running plugin.
@@ -1830,16 +1865,19 @@ func (m *Manager) HostMemorySamples() []HostMemorySample {
 		if host == nil {
 			continue
 		}
-		rss, heapUsed, at := host.MemSample()
+		rss, heapUsed, heapTotal, external, arrayBuffers, at := host.MemSample()
 		if at.IsZero() {
 			continue
 		}
 		out = append(out, HostMemorySample{
-			PluginID:  sb.cfg.PluginID,
-			Package:   sb.cfg.PackageName,
-			RSS:       rss,
-			HeapUsed:  heapUsed,
-			SampledAt: at,
+			PluginID:     sb.cfg.PluginID,
+			Package:      sb.cfg.PackageName,
+			RSS:          rss,
+			HeapUsed:     heapUsed,
+			HeapTotal:    heapTotal,
+			External:     external,
+			ArrayBuffers: arrayBuffers,
+			SampledAt:    at,
 		})
 	}
 	return out
@@ -3132,14 +3170,104 @@ func (m *Manager) SetNotifier(f func(pluginID, title, body string, data map[stri
 }
 
 // handlePluginNotification forwards a notification a plugin emitted via
-// api.notify to the configured notifier.
-func (m *Manager) handlePluginNotification(pluginID, title, body string, data map[string]string) {
+// api.notify to the configured notifier, minting one-shot action tokens for any
+// interactive buttons the plugin declared. Client-supplied action tokens are
+// never trusted: any data["actions"] the plugin sent is stripped and replaced
+// with the hub-minted buttons.
+func (m *Manager) handlePluginNotification(pluginID, title, body string, data map[string]string, actions []NotificationAction) {
+	clean := make(map[string]string, len(data)+1)
+	for key, value := range data {
+		if key == "actions" {
+			continue
+		}
+		clean[key] = value
+	}
+	if encoded := m.mintNotificationActions(pluginID, actions); encoded != "" {
+		clean["actions"] = encoded
+	}
+
 	m.notifierMu.RLock()
 	notify := m.notifier
 	m.notifierMu.RUnlock()
 	if notify != nil {
-		notify(pluginID, title, body, data)
+		notify(pluginID, title, body, clean)
 	}
+}
+
+// mintNotificationActions stores a pending plugin action per declared button
+// and returns the client-facing JSON button list (title + opaque token). The
+// plugin identity and action name stay server-side.
+func (m *Manager) mintNotificationActions(pluginID string, actions []NotificationAction) string {
+	if len(actions) > maxPluginNotificationActions {
+		actions = actions[:maxPluginNotificationActions]
+	}
+	now := time.Now()
+	buttons := make([]notificationActionButton, 0, len(actions))
+
+	m.pushActionMu.Lock()
+	if m.pendingPushActions == nil {
+		m.pendingPushActions = make(map[string]pendingPluginPushAction)
+	}
+	for token, pending := range m.pendingPushActions {
+		if now.After(pending.expiresAt) {
+			delete(m.pendingPushActions, token)
+		}
+	}
+	for _, action := range actions {
+		title := strings.TrimSpace(action.Title)
+		name := strings.TrimSpace(action.Action)
+		if title == "" || name == "" {
+			continue
+		}
+		ttl := defaultPluginPushActionTTL
+		if action.TTLSeconds > 0 {
+			ttl = time.Duration(action.TTLSeconds) * time.Second
+			if ttl > maxPluginPushActionTTL {
+				ttl = maxPluginPushActionTTL
+			}
+		}
+		token := "act_" + crypto.RandomID()
+		m.pendingPushActions[token] = pendingPluginPushAction{
+			pluginID:  pluginID,
+			action:    name,
+			params:    maps.Clone(action.Params),
+			expiresAt: now.Add(ttl),
+		}
+		buttons = append(buttons, notificationActionButton{Title: title, Token: token})
+	}
+	m.pushActionMu.Unlock()
+
+	if len(buttons) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(buttons)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+// ConsumePushAction resolves and burns a plugin notification action token, then
+// runs the plugin action it names through the sandbox action path. The token is
+// deleted before execution so a double tap, app retry or concurrent request
+// cannot run the action more than once.
+func (m *Manager) ConsumePushAction(token string) error {
+	m.pushActionMu.Lock()
+	pending, ok := m.pendingPushActions[token]
+	if ok {
+		delete(m.pendingPushActions, token)
+	}
+	m.pushActionMu.Unlock()
+	if !ok {
+		return fmt.Errorf("unknown or already used action")
+	}
+	if time.Now().After(pending.expiresAt) {
+		return fmt.Errorf("action expired")
+	}
+	if _, err := m.Action(pending.pluginID, pending.action, pending.params); err != nil {
+		return err
+	}
+	return nil
 }
 
 // startPlugin launches the Node.js sandbox for a plugin.
@@ -3203,17 +3331,19 @@ func (m *Manager) startPlugin(p *Plugin) error {
 	}
 
 	sb = NewSandbox(SandboxConfig{
-		PluginID:    p.ID,
-		PackageName: pkgDir,
-		Config:      string(cfgJSON),
-		Permissions: permission.Keys(p.Permissions),
-		NodePath:    m.nodePath,
-		InstallDir:  m.installDir,
-		DataDir:     pluginData,
-		NodeHeapMB:  m.nodeHeapMB,
-		Log:         m.log,
-		FrameStore:  m.FrameStore,
-		ImageStore:  m.ImageStore,
+		PluginID:            p.ID,
+		PackageName:         pkgDir,
+		Config:              string(cfgJSON),
+		Permissions:         permission.Keys(p.Permissions),
+		NodePath:            m.nodePath,
+		InstallDir:          m.installDir,
+		DataDir:             pluginData,
+		NodeHeapMB:          m.nodeHeapMB,
+		NodeSemiSpaceMB:     m.nodeSemiSpaceMB,
+		NodeOptimizeForSize: m.nodeOptimizeForSize,
+		Log:                 m.log,
+		FrameStore:          m.FrameStore,
+		ImageStore:          m.ImageStore,
 		OnDevice: func(d *registry.Device) {
 			d.PluginID = p.ID
 			d.State = filterPluginState(d.State)

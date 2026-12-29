@@ -419,6 +419,10 @@ cp /builder/files/doimus-ssh-sync.timer "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-update.path "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-update.service "$ROOTFS_MNT/etc/systemd/system/"
 cp /builder/files/doimus-update.timer "$ROOTFS_MNT/etc/systemd/system/"
+# Persistent journal: keep enough history for crash/post-freeze diagnosis
+# instead of rolling over at the default 20 MiB.
+mkdir -p "$ROOTFS_MNT/etc/systemd/journald.conf.d"
+cp /builder/files/journald-doimus.conf "$ROOTFS_MNT/etc/systemd/journald.conf.d/10-doimus.conf"
 # SSH exposure reconciler (runs on boot and on every toggle from the app)
 mkdir -p "$ROOTFS_MNT/usr/local/bin"
 cp /builder/files/doimus-ssh-sync.sh "$ROOTFS_MNT/usr/local/bin/doimus-ssh-sync.sh"
@@ -468,7 +472,7 @@ ln -sf /etc/systemd/system/doimus-poweroff.path \
   "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-poweroff.path" 2>/dev/null || true
 ln -sf /etc/systemd/system/doimus-ssh-sync.path \
   "$ROOTFS_MNT/etc/systemd/system/multi-user.target.wants/doimus-ssh-sync.path" 2>/dev/null || true
-# Timer-based fallback: polls every 5s in case inotify (path unit) doesn't fire
+# Timer-based fallback: polls every 30s in case inotify (path unit) doesn't fire
 # across the Docker bind mount.
 ln -sf /etc/systemd/system/doimus-ssh-sync.timer \
   "$ROOTFS_MNT/etc/systemd/system/timers.target.wants/doimus-ssh-sync.timer" 2>/dev/null || true

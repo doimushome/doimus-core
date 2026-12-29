@@ -155,13 +155,39 @@ func TestHostRecordsMemSampleWithoutRouting(t *testing.T) {
 	logs := newLogCapture(slog.LevelWarn)
 	h := newTestHost(slog.New(logs))
 
-	h.readLoop(strings.NewReader(`{"type":"mem","plugin_id":"","rss":123,"heap_used":45,"heap_total":67}` + "\n"))
+	h.readLoop(strings.NewReader(`{"type":"mem","plugin_id":"","rss":123,"heap_used":45,"heap_total":67,"external":89,"array_buffers":90}` + "\n"))
 
-	rss, heapUsed, at := h.MemSample()
-	if rss != 123 || heapUsed != 45 || at.IsZero() {
-		t.Fatalf("mem sample not recorded: rss=%d heapUsed=%d at=%v", rss, heapUsed, at)
+	rss, heapUsed, heapTotal, external, arrayBuffers, at := h.MemSample()
+	if rss != 123 || heapUsed != 45 || heapTotal != 67 || external != 89 || arrayBuffers != 90 || at.IsZero() {
+		t.Fatalf("mem sample not recorded: rss=%d heapUsed=%d heapTotal=%d external=%d arrayBuffers=%d at=%v", rss, heapUsed, heapTotal, external, arrayBuffers, at)
 	}
 	if logs.Len() != 0 {
 		t.Fatalf("mem heartbeat produced %d log message(s); want 0", logs.Len())
+	}
+}
+
+func TestHostNodeArgsIncludeConfiguredMemoryFlags(t *testing.T) {
+	h := newHost(SandboxConfig{
+		NodePath:            "node",
+		NodeHeapMB:          100,
+		NodeSemiSpaceMB:     2,
+		NodeOptimizeForSize: true,
+		Log:                 slog.New(slog.DiscardHandler),
+	})
+	args := strings.Join(h.nodeArgs(), " ")
+	for _, want := range []string{"--max-old-space-size=100", "--max-semi-space-size=2", "--optimize-for-size", "--preserve-symlinks"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("node args %q missing %q", args, want)
+		}
+	}
+
+	// Zero/false disable the two optional flags but keep the base heap cap.
+	plain := newHost(SandboxConfig{NodePath: "node", Log: slog.New(slog.DiscardHandler)})
+	plainArgs := strings.Join(plain.nodeArgs(), " ")
+	if !strings.Contains(plainArgs, "--max-old-space-size=100") {
+		t.Fatalf("default node args %q missing heap cap", plainArgs)
+	}
+	if strings.Contains(plainArgs, "--max-semi-space-size") || strings.Contains(plainArgs, "--optimize-for-size") {
+		t.Fatalf("disabled memory flags should be omitted: %q", plainArgs)
 	}
 }

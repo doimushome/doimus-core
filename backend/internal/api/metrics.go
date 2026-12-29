@@ -96,10 +96,19 @@ func metricsHandlerFunc(reg *registry.Registry, engine *automation.Engine, mgr *
 				b.WriteString("# TYPE doimus_plugin_process_rss_bytes gauge\n")
 				b.WriteString("# HELP doimus_plugin_process_heap_used_bytes V8 heap used by a plugin Node process.\n")
 				b.WriteString("# TYPE doimus_plugin_process_heap_used_bytes gauge\n")
+				b.WriteString("# HELP doimus_plugin_process_heap_total_bytes V8 heap total reserved by a plugin Node process.\n")
+				b.WriteString("# TYPE doimus_plugin_process_heap_total_bytes gauge\n")
+				b.WriteString("# HELP doimus_plugin_process_external_bytes Native/external memory used by a plugin Node process.\n")
+				b.WriteString("# TYPE doimus_plugin_process_external_bytes gauge\n")
+				b.WriteString("# HELP doimus_plugin_process_array_buffers_bytes ArrayBuffer memory used by a plugin Node process.\n")
+				b.WriteString("# TYPE doimus_plugin_process_array_buffers_bytes gauge\n")
 				for _, s := range samples {
 					label := escapeLabelValue(s.Package)
 					b.WriteString("doimus_plugin_process_rss_bytes{plugins=\"" + label + "\"} " + strconv.FormatUint(s.RSS, 10) + "\n")
 					b.WriteString("doimus_plugin_process_heap_used_bytes{plugins=\"" + label + "\"} " + strconv.FormatUint(s.HeapUsed, 10) + "\n")
+					b.WriteString("doimus_plugin_process_heap_total_bytes{plugins=\"" + label + "\"} " + strconv.FormatUint(s.HeapTotal, 10) + "\n")
+					b.WriteString("doimus_plugin_process_external_bytes{plugins=\"" + label + "\"} " + strconv.FormatUint(s.External, 10) + "\n")
+					b.WriteString("doimus_plugin_process_array_buffers_bytes{plugins=\"" + label + "\"} " + strconv.FormatUint(s.ArrayBuffers, 10) + "\n")
 				}
 			}
 		}

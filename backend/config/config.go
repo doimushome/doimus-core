@@ -50,6 +50,13 @@ type PluginsConfig struct {
 	// space — not native or code memory, which is often the larger part of a
 	// plugin's RSS. 0 uses the built-in default (100MB).
 	NodeHeapMB int `yaml:"node_heap_mb,omitempty"`
+	// NodeSemiSpaceMB caps V8's young-generation semi-space per plugin process.
+	// Lower values reduce committed heap high-water on small boards. 0 disables
+	// the flag; the default in a generated config is 2.
+	NodeSemiSpaceMB int `yaml:"node_semi_space_mb,omitempty"`
+	// NodeOptimizeForSize asks V8 to favour memory size over execution speed for
+	// plugin processes. Enabled in a generated config.
+	NodeOptimizeForSize bool `yaml:"node_optimize_for_size,omitempty"`
 }
 
 // AIConfig controls the built-in local Needle 3 engine. Sensitive control must
@@ -58,6 +65,9 @@ type AIConfig struct {
 	Enabled           bool `yaml:"enabled"`
 	AIAllowSensitive  bool `yaml:"allow_sensitive_control,omitempty"` // locks, heaters, valves
 	AIAllowAllDevices bool `yaml:"allow_all_devices,omitempty"`       // any device type
+	// WarmupDelaySeconds defers loading/warming the local model after hub boot so
+	// it does not compete with plugin startup for RAM and CPU. 0 warms immediately.
+	WarmupDelaySeconds int `yaml:"warmup_delay_seconds,omitempty"`
 }
 
 // UnmarshalYAML preserves the old `ai.layers: 0` opt-out while migrating
@@ -106,10 +116,12 @@ func Load() (*Config, error) {
 			Path: filepath.Join(dataDir, "doimus.db"),
 		},
 		Plugins: PluginsConfig{
-			NodePath:   "/usr/bin/node",
-			InstallDir: filepath.Join(dataDir, "plugins"),
+			NodePath:            "/usr/bin/node",
+			InstallDir:          filepath.Join(dataDir, "plugins"),
+			NodeSemiSpaceMB:     2,
+			NodeOptimizeForSize: true,
 		},
-		AI: AIConfig{Enabled: true},
+		AI: AIConfig{Enabled: true, WarmupDelaySeconds: 60},
 	}
 
 	// Read the existing config over the defaults; absent keys keep their default.

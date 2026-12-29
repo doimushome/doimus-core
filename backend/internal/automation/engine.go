@@ -51,6 +51,9 @@ type Engine struct {
 	// notifier delivers automation "notify" actions. Wired at startup to the
 	// push relay; nil means notify actions are logged and skipped.
 	notifier func(Notification)
+	// runNotifyAllowed gates the automatic "automation ran" notification
+	// (nil = allowed). Explicit notify actions are not affected by it.
+	runNotifyAllowed func() bool
 	// pendingActions maps a notification button's one-shot token to the write
 	// it performs. Guarded by actionMu.
 	actionMu       sync.Mutex
@@ -187,6 +190,15 @@ func (e *Engine) SetCommandForwarder(f CommandForwarder) {
 func (e *Engine) SetNotifier(f func(Notification)) {
 	e.mu.Lock()
 	e.notifier = f
+	e.mu.Unlock()
+}
+
+// SetRunNotificationGate sets the hub-wide check for automatic run
+// notifications. It is evaluated per run so a preference change takes effect
+// immediately, without restarting the engine.
+func (e *Engine) SetRunNotificationGate(f func() bool) {
+	e.mu.Lock()
+	e.runNotifyAllowed = f
 	e.mu.Unlock()
 }
 
@@ -968,8 +980,12 @@ func (e *Engine) notifyRuleRun(rule *AutomationRule, body string) {
 	}
 	e.mu.RLock()
 	notifier := e.notifier
+	allowed := e.runNotifyAllowed
 	e.mu.RUnlock()
 	if notifier == nil {
+		return
+	}
+	if allowed != nil && !allowed() {
 		return
 	}
 	title := strings.TrimSpace(rule.Name)

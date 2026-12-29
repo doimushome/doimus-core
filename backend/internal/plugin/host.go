@@ -33,18 +33,23 @@ type Host struct {
 	// hang until their timeout when the process dies early.
 	exited chan struct{}
 
-	nodePath   string
-	nodeHeapMB int
-	installDir string
-	dataDir    string // per-plugin writable dir; also the child's working dir
-	credential *syscall.Credential
-	log        *slog.Logger
+	nodePath            string
+	nodeHeapMB          int
+	nodeSemiSpaceMB     int
+	nodeOptimizeForSize bool
+	installDir          string
+	dataDir             string // per-plugin writable dir; also the child's working dir
+	credential          *syscall.Credential
+	log                 *slog.Logger
 
 	// memRSS/memHeapUsed hold the most recent sample the runner reported for
 	// this process (the "mem" message). Zero until the first sample.
-	memRSS      uint64
-	memHeapUsed uint64
-	memAt       time.Time
+	memRSS          uint64
+	memHeapUsed     uint64
+	memHeapTotal    uint64
+	memExternal     uint64
+	memArrayBuffers uint64
+	memAt           time.Time
 
 	// cpu sampling (Linux): previous reading and the latest computed percent.
 	cpuAt    time.Time
@@ -70,13 +75,15 @@ func newHost(cfg SandboxConfig) *Host {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Host{
-		nodePath:   cfg.NodePath,
-		nodeHeapMB: cfg.NodeHeapMB,
-		installDir: cfg.InstallDir,
-		dataDir:    cfg.DataDir,
-		credential: currentPluginCredential(),
-		exited:     make(chan struct{}),
-		log:        log,
+		nodePath:            cfg.NodePath,
+		nodeHeapMB:          cfg.NodeHeapMB,
+		nodeSemiSpaceMB:     cfg.NodeSemiSpaceMB,
+		nodeOptimizeForSize: cfg.NodeOptimizeForSize,
+		installDir:          cfg.InstallDir,
+		dataDir:             cfg.DataDir,
+		credential:          currentPluginCredential(),
+		exited:              make(chan struct{}),
+		log:                 log,
 	}
 }
 
@@ -94,19 +101,20 @@ func (h *Host) IsStopped() bool {
 
 // setMemSample records the latest memory reading the runner reported for this
 // process.
-func (h *Host) setMemSample(rss, heapUsed uint64) {
+func (h *Host) setMemSample(rss, heapUsed, heapTotal, external, arrayBuffers uint64) {
 	h.mu.Lock()
 	h.memRSS, h.memHeapUsed = rss, heapUsed
+	h.memHeapTotal, h.memExternal, h.memArrayBuffers = heapTotal, external, arrayBuffers
 	h.memAt = time.Now()
 	h.mu.Unlock()
 }
 
 // MemSample returns the latest memory reading for this process and when it was
 // taken. at is the zero time until the first sample arrives.
-func (h *Host) MemSample() (rss, heapUsed uint64, at time.Time) {
+func (h *Host) MemSample() (rss, heapUsed, heapTotal, external, arrayBuffers uint64, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.memRSS, h.memHeapUsed, h.memAt
+	return h.memRSS, h.memHeapUsed, h.memHeapTotal, h.memExternal, h.memArrayBuffers, h.memAt
 }
 
 // SampleCPU updates the per-process CPU percentage from /proc. It is called by
@@ -222,16 +230,21 @@ func isPermissionError(err error) bool {
 	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
 }
 
-// startNode creates and starts the Node.js process, optionally with a different
-// credential and/or namespace isolation.
-func (h *Host) startNode(cred *syscall.Credential, namespaces bool) error {
+// nodeArgs builds the argument list for the Node runner process, including the
+// configured V8 memory flags.
+func (h *Host) nodeArgs() []string {
 	heapMB := h.nodeHeapMB
 	if heapMB <= 0 {
 		heapMB = defaultNodeHeapMB
 	}
-	cmd := exec.Command(
-		h.nodePath,
-		fmt.Sprintf("--max-old-space-size=%d", heapMB),
+	args := []string{fmt.Sprintf("--max-old-space-size=%d", heapMB)}
+	if h.nodeSemiSpaceMB > 0 {
+		args = append(args, fmt.Sprintf("--max-semi-space-size=%d", h.nodeSemiSpaceMB))
+	}
+	if h.nodeOptimizeForSize {
+		args = append(args, "--optimize-for-size")
+	}
+	return append(args,
 		// A local plugin's source is symlinked to the host's repo while its
 		// dependency tree is installed in the container's own directory. Node
 		// resolves a require from the REAL path of the file that asks, so
@@ -243,6 +256,12 @@ func (h *Host) startNode(cred *syscall.Credential, namespaces bool) error {
 		h.installDir,
 		h.tmpDir,
 	)
+}
+
+// startNode creates and starts the Node.js process, optionally with a different
+// credential and/or namespace isolation.
+func (h *Host) startNode(cred *syscall.Credential, namespaces bool) error {
+	cmd := exec.Command(h.nodePath, h.nodeArgs()...)
 	// Never inherit the hub's environment: it carries DOIMUS_* switches and
 	// paths the plugin has no business seeing. The plugin gets its own writable
 	// state directory as both HOME and DOIMUS_DATA, and starts there.
@@ -469,7 +488,7 @@ func (h *Host) readLoop(r io.Reader) {
 				// SEC-08: parse errors at DEBUG only — raw payload may contain secrets.
 				h.log.Debug("sandbox parse error", "error", uerr)
 			} else if msg.Type == "mem" {
-				h.setMemSample(msg.RSS, msg.HeapUsed)
+				h.setMemSample(msg.RSS, msg.HeapUsed, msg.HeapTotal, msg.External, msg.ArrayBuffers)
 			} else {
 				h.route(msg)
 			}
