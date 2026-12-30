@@ -1008,6 +1008,10 @@ save, reporting the result before it closes the sheet. The
 action should resolve `{"ok": true, "message": "…"}` or
 `{"ok": false, "message": "<the vendor's reason>"}`; a plugin-reported failure is
 returned as HTTP 200 with `ok: false`, because the message is meant for the user.
+When the config is pushed live (`set_config`) to a running plugin subscribed to
+device events, the hub replays the device graph (`device_snapshot`) right behind
+it on the plugin's stream — so a plugin that restarts its runtime in
+`setConfig()` still has the device list back before the test action arrives.
 
 ### 3.3 Validation and failure behaviour
 

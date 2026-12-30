@@ -469,6 +469,14 @@ func (s *Sandbox) SetConfig(cfgJSON string) error {
 	return s.send(outgoingMessage{Type: "set_config", Config: cfgJSON})
 }
 
+// SendDeviceSnapshot pushes the full device graph to the running Node process.
+// It travels through the same FIFO as SetConfig, so a snapshot queued right
+// behind a config push is delivered after the config and before any later
+// action message.
+func (s *Sandbox) SendDeviceSnapshot(devices json.RawMessage) error {
+	return s.send(outgoingMessage{Type: "device_snapshot", Devices: devices})
+}
+
 // SetOAuthTokens sends OAuth tokens to the plugin sandbox.
 // The plugin can access them via api.getOAuthToken().
 func (s *Sandbox) SetOAuthTokens(tokens *OAuthTokenData) error {

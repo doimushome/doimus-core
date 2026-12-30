@@ -2712,6 +2712,16 @@ func (m *Manager) UpdateConfig(id string, cfg map[string]any) (*Plugin, error) {
 		cfgJSON, _ := json.Marshal(m.runtimeConfig(cfg))
 		if err := sb.SetConfig(string(cfgJSON)); err == nil {
 			m.log.Info("config pushed live to plugin", "plugin_id", id)
+			// Replay the device graph right behind the config on the same FIFO
+			// stream. A plugin that restarts its runtime in setConfig() would
+			// otherwise still have an empty device mirror when the config test
+			// action arrives — the app fires it immediately after the save.
+			if sb.IsEventSubscribed() {
+				if err := sb.SendDeviceSnapshot(m.deviceSnapshotJSON()); err != nil {
+					m.log.Warn("device_snapshot not delivered after live config push",
+						"plugin_id", id, "error", err)
+				}
+			}
 		} else {
 			// Live push failed (channel full or sandbox busy) — restart.
 			m.log.Info("live config push unavailable, restarting plugin",
