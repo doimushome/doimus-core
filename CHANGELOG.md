@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-30
+
+### Fixed
+
+- Actionable iOS notifications now carry the action buttons' real titles (up
+  to four) and run the tapped button's token instead of showing a single fixed
+  Confirm button. The push relay marks actionable iOS pushes `mutable-content`
+  so the app's notification service extension can register the matching
+  category before the alert is displayed.
+
 ## [0.4.1] - 2026-12-30
 
 ### Added
@@ -454,6 +464,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.4.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.2
 [0.4.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.1
 [0.3.8]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.8
 [0.3.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.7
