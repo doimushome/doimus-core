@@ -69,10 +69,13 @@ func (h *pushHandler) setPushConfig(c *fiber.Ctx) error {
 	}
 	if body.Preferences != nil {
 		prefs := *body.Preferences
-		// Older app builds do not send the automation-run toggle; keep the stored
-		// value instead of letting their absence reset it back to the default.
+		// Older app builds do not send the automation-run toggle or language;
+		// keep the stored values instead of letting their absence reset them.
 		if prefs.AutomationRunNotifications == nil {
 			prefs.AutomationRunNotifications = cfg.Prefs.AutomationRunNotifications
+		}
+		if prefs.Language == "" {
+			prefs.Language = cfg.Prefs.Language
 		}
 		cfg.Prefs = prefs
 	}
@@ -100,6 +103,7 @@ func (h *pushHandler) registerPushToken(c *fiber.Ctx) error {
 	var body struct {
 		Token    string `json:"token"`
 		Platform string `json:"platform"`
+		Language string `json:"language"`
 	}
 	if err := c.BodyParser(&body); err != nil {
 		return badRequest(c, "invalid request body")
@@ -109,6 +113,11 @@ func (h *pushHandler) registerPushToken(c *fiber.Ctx) error {
 	}
 	if body.Platform == "" {
 		body.Platform = "unknown"
+	}
+	// The app's language travels with its token registration, so changing the
+	// phone language updates the hub's notification copy without a setting save.
+	if body.Language != "" {
+		h.relay.SetLanguage(body.Language)
 	}
 
 	// The relay client forwards when it can and remembers the token otherwise

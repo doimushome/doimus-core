@@ -7,6 +7,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-30
+
+### Added
+
+- Automation notify actions can carry action buttons. The hub mints a
+  single-use token per button, stores the deferred write and sends the buttons
+  in the push; tapping one calls `POST /api/v1/push/action`, which burns the
+  token before executing so a double tap cannot act twice. Adds the
+  "Arm the alarm when you leave" template.
+- Plugins can attach up to two action buttons to `api.notify` pushes; tapping
+  one calls the plugin's `onAction` through the hub. The action stays internal
+  unless the manifest declares it.
+- A hub-wide `automation_run_notifications` preference silences automatic
+  "automation ran" pushes while keeping explicit notify actions.
+- Plugin heap telemetry: the Node runner reports `heap_total`, `external` and
+  `array_buffers` to plugin health and Prometheus metrics, and plugin
+  processes run with lower V8 semi-space defaults to cut idle footprint.
+- Hub-composed notifications and alert-type labels now follow the app's
+  language across the nine supported locales (English, Italian, German,
+  Spanish, French, Dutch, Russian, Japanese, Chinese). The app reports its
+  language when registering its push token and saves it with the push
+  preferences; device alerts, alert labels and automatic automation run
+  summaries render in that language on the hub.
+
+### Changed
+
+- Automatic run notifications now lead with what the automation did and a
+  plain-language trigger, e.g. "Closed 2 blinds · Scheduled" instead of
+  "Ran — triggered by schedule".
+- A `for_minutes` trigger is edge-gated so repeated updates while the state
+  still holds cannot re-arm and send a second push.
+- Local AI warmup is deferred until after plugin startup, board timer churn is
+  reduced and journald history is persisted in the image.
+
+### Fixed
+
+- Saving a plugin config runs the declared test action immediately after the
+  PATCH. Plugins that restart their runtime in `setConfig()` answered that test
+  with an empty device mirror (e.g. Adaptive Thermostat reported "No
+  thermostats with a target temperature found"). The hub now queues a
+  `device_snapshot` right behind `set_config` on the same host FIFO for
+  event-subscribed plugins, so the graph is repopulated before the test action
+  is delivered.
+
 ## [0.3.8] - 2026-12-28
 
 ### Changed
@@ -410,6 +454,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.4.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.1
 [0.3.8]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.8
 [0.3.7]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.7
 [0.3.6]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.6

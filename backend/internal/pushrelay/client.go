@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/doimus/backend/internal/i18n"
 	"github.com/doimus/backend/internal/presence"
 	"github.com/doimus/backend/internal/registry"
 )
@@ -263,9 +264,30 @@ func (c *Client) Status() Status {
 		Enrolled:          c.cfg.Enrolled(),
 		Rules:             c.cfg.Rules,
 		Preferences:       c.cfg.Prefs,
-		Categories:        append([]AlertCategory(nil), BuiltinCategories...),
+		Categories:        localizeCategories(c.cfg.Prefs.Language),
 		Queued:            len(c.queue),
 		PresenceAvailable: presenceKnown,
+	}
+}
+
+// SetLanguage records the app language for hub-composed notification copy and
+// persists it with the preferences. Empty or unknown tags fall back to English.
+func (c *Client) SetLanguage(code string) {
+	lang := i18n.Normalize(code)
+	c.mu.Lock()
+	if c.cfg.Prefs.Language == lang {
+		c.mu.Unlock()
+		return
+	}
+	c.cfg.Prefs.Language = lang
+	prefs := c.cfg.Prefs
+	c.mu.Unlock()
+	encoded, err := json.Marshal(prefs)
+	if err == nil {
+		err = c.store.SetEncryptedConfig(configKeyPrefs, string(encoded))
+	}
+	if err != nil {
+		c.log.Warn("push relay: save language", "error", err)
 	}
 }
 
@@ -313,7 +335,11 @@ func (c *Client) Configure(cfg Config) error {
 	// Preferences survive disabling on purpose: switching push off and back on
 	// should not silently reset what the user chose to be notified about.
 	prefs := cfg.Prefs
-	if len(prefs.MutedDevices) > 0 || len(prefs.Categories) > 0 || prefs.QuietHours.Enabled || prefs.AwayOnly || prefs.AutomationRunNotifications != nil {
+	if prefs.Language != "" {
+		prefs.Language = i18n.Normalize(prefs.Language)
+		cfg.Prefs.Language = prefs.Language
+	}
+	if len(prefs.MutedDevices) > 0 || len(prefs.Categories) > 0 || prefs.QuietHours.Enabled || prefs.AwayOnly || prefs.AutomationRunNotifications != nil || prefs.Language != "" {
 		encoded, err := json.Marshal(prefs)
 		if err != nil {
 			return fmt.Errorf("encode preferences: %w", err)
@@ -675,7 +701,7 @@ func (c *Client) HandleStateChange(deviceID string, state map[string]any) {
 
 		c.Notify(Notification{
 			Title:  notificationTitle(name, room),
-			Body:   notificationBody(rule, name, room),
+			Body:   notificationBody(rule, name, room, prefs.Language),
 			Data:   map[string]string{"deviceId": deviceID, "stateKey": rule.Key},
 			Urgent: isSafetyKey(rule.Key),
 		})
@@ -884,8 +910,8 @@ func notificationTitle(name, room string) string {
 // notificationBody states what changed. The title already answers where, so the
 // room is appended only when the device name does not answer it — a device
 // called "Kitchen Window" in room "Kitchen" must not print the location twice.
-func notificationBody(rule Rule, name, room string) string {
-	what := categoryPush(rule.Key, rule.Value)
+func notificationBody(rule Rule, name, room, lang string) string {
+	what := localizedCategoryPush(rule.Key, rule.Value, lang)
 	if what == "" {
 		what = fmt.Sprintf("%s: %s", rule.Key, rule.Value)
 	}

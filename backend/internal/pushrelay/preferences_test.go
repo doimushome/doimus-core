@@ -2,7 +2,7 @@ package pushrelay
 
 import (
 	"encoding/json"
-"log/slog"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -123,11 +123,11 @@ func TestPreferencesSurviveDisablingAndAReload(t *testing.T) {
 
 	first := New(store, slog.New(slog.DiscardHandler))
 	if err := first.Configure(Config{
-		Enabled:  true,
-		RelayURL: "https://relay.example",
-		HubID:    "hub-1",
+		Enabled:    true,
+		RelayURL:   "https://relay.example",
+		HubID:      "hub-1",
 		PrivateKey: testPrivateKey(t),
-		Prefs:    Preferences{MutedDevices: []string{"cam-1"}, Categories: map[string]bool{"leak": true}},
+		Prefs:      Preferences{MutedDevices: []string{"cam-1"}, Categories: map[string]bool{"leak": true}},
 	}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -434,19 +434,19 @@ func TestHandleStateChangeOnlyNotifiesOnAChange(t *testing.T) {
 // A device whose name does not name its room still gets the location, or the
 // banner would say "Opened" without saying opened where.
 func TestNotificationBodyAddsTheRoomTheNameDoesNotSay(t *testing.T) {
-	body := notificationBody(Rule{Key: "contact", Value: "true"}, "Front Door", "Kitchen")
+	body := notificationBody(Rule{Key: "contact", Value: "true"}, "Front Door", "Kitchen", "")
 	if body != "Opened · Kitchen" {
 		t.Errorf("body: got %q want %q", body, "Opened · Kitchen")
 	}
 
 	// Nothing to add when the device has no room.
-	if body := notificationBody(Rule{Key: "contact", Value: "true"}, "Front Door", ""); body != "Opened" {
+	if body := notificationBody(Rule{Key: "contact", Value: "true"}, "Front Door", "", ""); body != "Opened" {
 		t.Errorf("body without a room: got %q want %q", body, "Opened")
 	}
 
 	// A device with no name has the room promoted to the title, so repeating it
 	// in the body would reintroduce the duplication.
-	if body := notificationBody(Rule{Key: "contact", Value: "true"}, "", "Kitchen"); body != "Opened" {
+	if body := notificationBody(Rule{Key: "contact", Value: "true"}, "", "Kitchen", ""); body != "Opened" {
 		t.Errorf("body without a name: got %q want %q", body, "Opened")
 	}
 }
@@ -454,9 +454,40 @@ func TestNotificationBodyAddsTheRoomTheNameDoesNotSay(t *testing.T) {
 // The room match is on whole words: a room of "Kit" must not be considered
 // already named by "Kitchen", or that device would lose its location entirely.
 func TestNotificationBodyMatchesTheRoomOnWholeWords(t *testing.T) {
-	body := notificationBody(Rule{Key: "contact", Value: "true"}, "Kitchen Island", "Kit")
+	body := notificationBody(Rule{Key: "contact", Value: "true"}, "Kitchen Island", "Kit", "")
 	if body != "Opened · Kit" {
 		t.Errorf("body: got %q want %q", body, "Opened · Kit")
+	}
+}
+
+func TestNotificationBodyLocalized(t *testing.T) {
+	if got := notificationBody(Rule{Key: "motion", Value: "true"}, "Corridoio", "", "it"); got != "Movimento" {
+		t.Errorf("it motion: got %q want %q", got, "Movimento")
+	}
+	if got := notificationBody(Rule{Key: "contact", Value: "true"}, "Front Door", "Kitchen", "it"); got != "Aperto · Kitchen" {
+		t.Errorf("it contact: got %q want %q", got, "Aperto · Kitchen")
+	}
+	if got := notificationBody(Rule{Key: "motion", Value: "true"}, "Hallway", "", "unknown-tag"); got != "Motion" {
+		t.Errorf("unknown language fallback: got %q want %q", got, "Motion")
+	}
+}
+
+func TestStatusLocalizesCategories(t *testing.T) {
+	cat := newTestClient(t)
+	cat.SetLanguage("it")
+	status := cat.Status()
+	for _, category := range status.Categories {
+		if category.Key == "motion" {
+			if category.Label != "Movimento rilevato" {
+				t.Errorf("motion label: got %q want %q", category.Label, "Movimento rilevato")
+			}
+			if category.Push != "Movimento" {
+				t.Errorf("motion push: got %q want %q", category.Push, "Movimento")
+			}
+		}
+		if category.Key == "contact" && category.Label != "Porta o finestra aperta" {
+			t.Errorf("contact label: got %q want %q", category.Label, "Porta o finestra aperta")
+		}
 	}
 }
 

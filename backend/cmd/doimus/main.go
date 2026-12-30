@@ -447,6 +447,9 @@ func main() {
 	eng.SetRunNotificationGate(func() bool {
 		return pushSvc.Prefs().AutomationRunNotificationsEnabled()
 	})
+	eng.SetLanguageProvider(func() string {
+		return pushSvc.Prefs().Language
+	})
 
 	// ── 8. Fiber app ───────────────────────────────────────────────────────────
 	app := fiber.New(fiber.Config{

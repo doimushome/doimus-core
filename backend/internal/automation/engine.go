@@ -7,13 +7,17 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/doimus/backend/internal/coerce"
 	"github.com/doimus/backend/internal/crypto"
+	"github.com/doimus/backend/internal/i18n"
 	"github.com/doimus/backend/internal/registry"
 	"github.com/robfig/cron/v3"
 )
@@ -54,6 +58,9 @@ type Engine struct {
 	// runNotifyAllowed gates the automatic "automation ran" notification
 	// (nil = allowed). Explicit notify actions are not affected by it.
 	runNotifyAllowed func() bool
+	// language returns the hub's notification language code for automatic run
+	// notifications. nil means English.
+	language func() string
 	// pendingActions maps a notification button's one-shot token to the write
 	// it performs. Guarded by actionMu.
 	actionMu       sync.Mutex
@@ -200,6 +207,25 @@ func (e *Engine) SetRunNotificationGate(f func() bool) {
 	e.mu.Lock()
 	e.runNotifyAllowed = f
 	e.mu.Unlock()
+}
+
+// SetLanguageProvider wires the hub's notification language, evaluated per run
+// so a phone language change takes effect without restarting the engine.
+func (e *Engine) SetLanguageProvider(f func() string) {
+	e.mu.Lock()
+	e.language = f
+	e.mu.Unlock()
+}
+
+// currentLanguage returns the provider's language code, or "en" when unset.
+func (e *Engine) currentLanguage() string {
+	e.mu.RLock()
+	f := e.language
+	e.mu.RUnlock()
+	if f == nil {
+		return "en"
+	}
+	return f()
 }
 
 // TimezoneName returns the IANA timezone name configured for the engine, falling
@@ -928,9 +954,12 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 		"rule_name": rule.Name,
 	})
 
+	lang := e.currentLanguage()
+	msg := i18n.For(lang)
+
 	longRunning := ruleHasAction(rule, "wait")
 	if longRunning {
-		e.notifyRuleRun(rule, automationRunBody("Started", trig))
+		e.notifyRuleRun(rule, joinNonEmpty(" · ", msg.Started, describeTrigger(lang, trig)))
 	}
 
 	for i, action := range rule.Then {
@@ -943,7 +972,7 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 				Outcome:     "error",
 				Detail:      err.Error(),
 			})
-			e.notifyRuleRun(rule, "Failed: "+err.Error())
+			e.notifyRuleRun(rule, fmt.Sprintf(msg.Failed, err.Error()))
 			return
 		}
 	}
@@ -955,9 +984,9 @@ func (e *Engine) executeRule(rule *AutomationRule, trig *triggerInfo) {
 		Outcome:     "success",
 	})
 	if longRunning {
-		e.notifyRuleRun(rule, "Finished")
+		e.notifyRuleRun(rule, joinNonEmpty(" · ", msg.Finished, e.describeActions(lang, rule)))
 	} else {
-		e.notifyRuleRun(rule, automationRunBody("Ran", trig))
+		e.notifyRuleRun(rule, e.runNotificationBody(lang, rule, trig))
 	}
 }
 
@@ -995,21 +1024,325 @@ func (e *Engine) notifyRuleRun(rule *AutomationRule, body string) {
 	notifier(Notification{Title: title, Body: body})
 }
 
-// automationRunBody builds the run-notification line from the trigger context:
-// "Ran — triggered by Hallway Sensor" for a device trigger, "Ran — triggered by
-// schedule" (or sunrise/sunset) for a timed run, or the bare prefix when there
-// is no context.
-func automationRunBody(prefix string, trig *triggerInfo) string {
-	if trig == nil {
-		return prefix
+// runNotificationBody builds the automatic run-notification body in the hub's
+// notification language. It leads with a plain-language summary of what the
+// rule did, followed by what triggered it:
+//
+//	"Closed Kitchen blind, Hallway blind · Scheduled"
+//	"Turned on Kitchen lamp · Hallway Sensor detected motion"
+//
+// The summary is derived from the rule's set_device actions and the devices
+// they resolve to, so the push says what changed rather than only that an
+// automation ran. Triggered runs name the trigger kind without the hub clock
+// time, which may disagree with the phone's local time.
+func (e *Engine) runNotificationBody(lang string, rule *AutomationRule, trig *triggerInfo) string {
+	body := joinNonEmpty(" · ", e.describeActions(lang, rule), describeTrigger(lang, trig))
+	if body == "" {
+		return i18n.For(lang).Completed
 	}
-	if trig.DeviceName != "" {
-		return prefix + " — triggered by " + trig.DeviceName
+	return body
+}
+
+// actionRunGroup collects targets that receive the same state change so a
+// multi-device rule reads as one clause rather than one per device.
+type actionRunGroup struct {
+	op      string
+	param   string
+	targets []string
+}
+
+// describeActions builds a plain-language summary of the rule's set_device
+// actions with resolved device names. Up to three names are listed; a larger
+// set keeps three and appends a localized "+N more".
+func (e *Engine) describeActions(lang string, rule *AutomationRule) string {
+	if rule == nil || e.registry == nil {
+		return ""
+	}
+	var groups []*actionRunGroup
+	byKey := map[string]*actionRunGroup{}
+	seen := map[string]bool{}
+	for i := range rule.Then {
+		action := rule.Then[i]
+		switch action.Type {
+		case "", "set_device":
+		default:
+			continue
+		}
+		if len(action.State) == 0 {
+			continue
+		}
+		ids := e.resolveActionTargets(action)
+		if len(ids) == 0 {
+			continue
+		}
+		op, param := describeStateChange(action.State)
+		if op == "" {
+			continue
+		}
+		key := op + "\x00" + param
+		group := byKey[key]
+		if group == nil {
+			group = &actionRunGroup{op: op, param: param}
+			byKey[key] = group
+			groups = append(groups, group)
+		}
+		for _, id := range ids {
+			dedupe := key + "\x00" + id
+			if seen[dedupe] {
+				continue
+			}
+			seen[dedupe] = true
+			group.targets = append(group.targets, id)
+		}
+	}
+	if len(groups) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(groups))
+	for _, group := range groups {
+		if text := e.formatActionGroup(lang, group); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return capitalizeFirst(strings.Join(parts, " · "))
+}
+
+// formatActionGroup resolves one group's device names and renders the
+// localized action sentence.
+func (e *Engine) formatActionGroup(lang string, group *actionRunGroup) string {
+	if len(group.targets) == 0 {
+		return ""
+	}
+	msg := i18n.For(lang)
+	names := make([]string, 0, len(group.targets))
+	for _, id := range group.targets {
+		name := id
+		if d, err := e.registry.GetByID(id); err == nil && d != nil {
+			if trimmed := strings.TrimSpace(d.Name); trimmed != "" {
+				name = trimmed
+			}
+		}
+		names = append(names, name)
+	}
+	subject := strings.Join(names, msg.ListSeparator)
+	if len(names) > 3 {
+		subject = strings.Join(names[:3], msg.ListSeparator) + " " + fmt.Sprintf(msg.ActionMore, len(names)-3)
+	}
+	return renderAction(msg, group.op, group.param, subject)
+}
+
+// describeStateChange turns a set_device state map into an operation id and
+// optional parameter consumed by renderAction:
+//
+//	{"position": 0}   → ("closed", "")
+//	{"position": 50}  → ("set_position", "50")
+//	{"on": true}      → ("turned_on", "")
+//	{"on": true, "brightness": 20} → ("turned_on_at", "20")
+func describeStateChange(state map[string]any) (op, param string) {
+	if len(state) == 0 {
+		return "", ""
+	}
+	if len(state) == 1 {
+		for key, value := range state {
+			return describeStateEntry(key, value)
+		}
+	}
+	onValue, hasOn := state["on"]
+	brightness, hasBrightness := state["brightness"]
+	if hasOn && hasBrightness && len(state) == 2 {
+		if boolStateValue(onValue) {
+			return "turned_on_at", formatStateValue(brightness)
+		}
+		return "turned_off", ""
+	}
+	keys := make([]string, 0, len(state))
+	for key := range state {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	clauses := make([]string, 0, len(keys))
+	for _, key := range keys {
+		clauses = append(clauses, humanizeKey(key)+" "+formatStateValue(state[key]))
+	}
+	return "set_multi", strings.Join(clauses, ", ")
+}
+
+// describeStateEntry maps a single state key/value to an operation id.
+func describeStateEntry(key string, value any) (op, param string) {
+	switch key {
+	case "on":
+		if boolStateValue(value) {
+			return "turned_on", ""
+		}
+		return "turned_off", ""
+	case "position":
+		if n, ok := coerce.Float(value); ok {
+			if n <= 0 {
+				return "closed", ""
+			}
+			if n >= 100 {
+				return "opened", ""
+			}
+			return "set_position", formatStateValue(value)
+		}
+		return "set_generic", key + "\x00" + formatStateValue(value)
+	case "locked":
+		if boolStateValue(value) {
+			return "locked", ""
+		}
+		return "unlocked", ""
+	case "brightness":
+		return "set_brightness", formatStateValue(value)
+	case "target_temp":
+		return "set_temp", formatStateValue(value)
+	case "color_temp":
+		return "set_color_temp", formatStateValue(value)
+	case "privacy_mode":
+		if boolStateValue(value) {
+			return "privacy_on", ""
+		}
+		return "privacy_off", ""
+	}
+	return "set_generic", key + "\x00" + formatStateValue(value)
+}
+
+// renderAction formats one action group using the localized catalog.
+func renderAction(msg *i18n.Messages, op, param, subject string) string {
+	switch op {
+	case "closed":
+		return fmt.Sprintf(msg.ActionClosed, subject)
+	case "opened":
+		return fmt.Sprintf(msg.ActionOpened, subject)
+	case "turned_on":
+		return fmt.Sprintf(msg.ActionTurnedOn, subject)
+	case "turned_off":
+		return fmt.Sprintf(msg.ActionTurnedOff, subject)
+	case "locked":
+		return fmt.Sprintf(msg.ActionLocked, subject)
+	case "unlocked":
+		return fmt.Sprintf(msg.ActionUnlocked, subject)
+	case "turned_on_at":
+		return fmt.Sprintf(msg.ActionTurnedOnAt, subject, param)
+	case "set_position":
+		return fmt.Sprintf(msg.ActionSetPosition, subject, param)
+	case "set_brightness":
+		return fmt.Sprintf(msg.ActionSetBrightness, subject, param)
+	case "set_temp":
+		return fmt.Sprintf(msg.ActionSetTemp, subject, param)
+	case "set_color_temp":
+		return fmt.Sprintf(msg.ActionSetColorTemp, subject, param)
+	case "privacy_on":
+		return fmt.Sprintf(msg.ActionPrivacyOn, subject)
+	case "privacy_off":
+		return fmt.Sprintf(msg.ActionPrivacyOff, subject)
+	case "set_generic":
+		key, value, _ := strings.Cut(param, "\x00")
+		return fmt.Sprintf(msg.ActionSetGeneric, subject, humanizeKey(key), value)
+	case "set_multi":
+		return fmt.Sprintf(msg.ActionSetMulti, subject, param)
+	}
+	return ""
+}
+
+// boolStateValue interprets a state value as a boolean the way the editor
+// writes it.
+func boolStateValue(value any) bool {
+	b, _ := coerce.Bool(value)
+	return b
+}
+
+// describeTrigger names what caused a run in the app's vocabulary, without the
+// hub clock time. A manual run (nil trigger) and a device trigger with no
+// comparable condition still get a readable phrase.
+func describeTrigger(lang string, trig *triggerInfo) string {
+	msg := i18n.For(lang)
+	if trig == nil {
+		return msg.Manual
 	}
 	if trig.Source != "" {
-		return prefix + " — triggered by " + trig.Source
+		switch trig.Source {
+		case "schedule":
+			return msg.Scheduled
+		case "sunrise":
+			return msg.Sunrise
+		case "sunset":
+			return msg.Sunset
+		default:
+			return capitalizeFirst(trig.Source)
+		}
 	}
-	return prefix
+	if strings.TrimSpace(trig.DeviceName) == "" {
+		return msg.Manual
+	}
+	// The presence aggregate's name is redundant with the event ("People at
+	// home everyone left"), so speak the event alone.
+	if trig.Key == "people_home" || trig.Key == "occupancy" {
+		if trig.Value == "0" || trig.Value == "false" {
+			return msg.EveryoneLeft
+		}
+		return msg.SomeoneArrived
+	}
+	return describeDeviceEvent(msg, trig.DeviceName, trig.Key, trig.Value)
+}
+
+// describeDeviceEvent renders the device-trigger sentence that fired the rule.
+func describeDeviceEvent(msg *i18n.Messages, device, key, value string) string {
+	on := value == "true" || value == "1"
+	switch key {
+	case "motion":
+		if on {
+			return fmt.Sprintf(msg.TriggerMotionOn, device)
+		}
+		return fmt.Sprintf(msg.TriggerMotionOff, device)
+	case "contact":
+		if on {
+			return fmt.Sprintf(msg.TriggerContactOpen, device)
+		}
+		return fmt.Sprintf(msg.TriggerContactClose, device)
+	case "on":
+		if on {
+			return fmt.Sprintf(msg.TriggerOn, device)
+		}
+		return fmt.Sprintf(msg.TriggerOff, device)
+	case "locked":
+		if on {
+			return fmt.Sprintf(msg.TriggerLocked, device)
+		}
+		return fmt.Sprintf(msg.TriggerUnlocked, device)
+	case "doorbell":
+		if on {
+			return fmt.Sprintf(msg.TriggerDoorbell, device)
+		}
+		return device
+	case "":
+		return device
+	}
+	return strings.TrimSpace(fmt.Sprintf(msg.TriggerGeneric, device, humanizeKey(key), value))
+}
+
+// humanizeKey renders a state key as words ("target_temp" → "target temp").
+func humanizeKey(key string) string {
+	return strings.ReplaceAll(key, "_", " ")
+}
+
+// capitalizeFirst uppercases the first rune so a clause reads as a sentence.
+func capitalizeFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[size:]
+}
+
+// joinNonEmpty joins the non-empty parts with sep.
+func joinNonEmpty(sep string, parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, sep)
 }
 
 // resolveActionTargets returns the device IDs a ThenAction applies to — either

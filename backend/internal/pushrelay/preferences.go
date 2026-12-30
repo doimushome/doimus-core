@@ -1,6 +1,10 @@
 package pushrelay
 
-import "time"
+import (
+	"time"
+
+	"github.com/doimus/backend/internal/i18n"
+)
 
 // AlertCategory is a built-in, user-facing alert type.
 //
@@ -68,6 +72,10 @@ type Preferences struct {
 	// still opt out with its notify_on_run flag, and rules with their own
 	// notify/report action never get the automatic run notification anyway.
 	AutomationRunNotifications *bool `json:"automation_run_notifications,omitempty"`
+
+	// Language is the app language code (e.g. "it") the hub renders its own
+	// device alerts and alert-type labels in. Empty means English.
+	Language string `json:"language,omitempty"`
 }
 
 // AutomationRunNotificationsEnabled reports whether automatic run notifications
@@ -170,10 +178,62 @@ func (p Preferences) IsMuted(deviceID string) bool {
 // categoryPush returns the terse copy for a rule that came from a category, or ""
 // for a custom rule.
 func categoryPush(key, value string) string {
+	return localizedCategoryPush(key, value, "en")
+}
+
+// categoryMessages returns the localized label and push copy for a built-in
+// category key, or empty strings when the key is not a built-in.
+func categoryMessages(key, lang string) (label, push string) {
+	m := i18n.For(lang)
+	switch key {
+	case "motion":
+		return m.CatMotionLabel, m.CatMotionPush
+	case "contact":
+		return m.CatContactLabel, m.CatContactPush
+	case "doorbell":
+		return m.CatDoorbellLabel, m.CatDoorbellPush
+	case "leak":
+		return m.CatLeakLabel, m.CatLeakPush
+	case "smoke":
+		return m.CatSmokeLabel, m.CatSmokePush
+	case "gas":
+		return m.CatGasLabel, m.CatGasPush
+	case "alarm":
+		return m.CatAlarmLabel, m.CatAlarmPush
+	case "battery_low":
+		return m.CatBatteryLabel, m.CatBatteryPush
+	case "occupancy":
+		return m.CatOccupancyLabel, m.CatOccupancyPush
+	case "locked":
+		return m.CatUnlockedLabel, m.CatUnlockedPush
+	}
+	return "", ""
+}
+
+// localizedCategoryPush returns the matching built-in category's push copy in
+// lang, falling back to its English copy.
+func localizedCategoryPush(key, value, lang string) string {
 	for _, category := range BuiltinCategories {
 		if category.Key == key && category.Value == value {
+			if _, push := categoryMessages(key, lang); push != "" {
+				return push
+			}
 			return category.Push
 		}
 	}
 	return ""
+}
+
+// localizeCategories returns a copy of the built-in catalog with labels and
+// push copy in lang.
+func localizeCategories(lang string) []AlertCategory {
+	out := make([]AlertCategory, len(BuiltinCategories))
+	copy(out, BuiltinCategories)
+	for i := range out {
+		if label, push := categoryMessages(out[i].Key, lang); push != "" {
+			out[i].Label = label
+			out[i].Push = push
+		}
+	}
+	return out
 }
