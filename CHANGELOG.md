@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-31
+
+### Fixed
+
+- Automation notifications now carry the target device ID so tapping the
+  notification body opens the relevant accessory or intelligence panel instead
+  of landing on Home. Explicit notify actions use the first button target;
+  automatic run notifications use the rule's first device action.
+
 ## [0.4.3] - 2026-12-31
 
 ### Fixed
@@ -473,6 +482,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.4.4]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.4
 [0.4.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.3
 [0.4.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.2
 [0.4.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.1
