@@ -80,6 +80,9 @@ func TestEngine_NotifyActionButton_AwayArmsOnce(t *testing.T) {
 		if first.Title != "Arm the alarm?" {
 			t.Fatalf("title = %q; want Arm the alarm?", first.Title)
 		}
+		if first.DeviceID != "alarm-1" {
+			t.Fatalf("deviceId = %q; want alarm-1", first.DeviceID)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("rule never fired after the hold elapsed")
 	}

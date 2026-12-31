@@ -430,6 +430,9 @@ func main() {
 	// this, notify actions are logged and skipped.
 	eng.SetNotifier(func(n automation.Notification) {
 		data := map[string]string{}
+		if n.DeviceID != "" {
+			data["deviceId"] = n.DeviceID
+		}
 		if len(n.Actions) > 0 {
 			// The app renders the buttons and echoes a button's token back to
 			// POST /api/v1/push/action. The relay inspects this key to enable

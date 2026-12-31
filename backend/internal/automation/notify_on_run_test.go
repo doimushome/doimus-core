@@ -132,6 +132,32 @@ func TestEngine_RunNotificationBodySummarizesActions(t *testing.T) {
 	}
 }
 
+func TestEngine_RunNotificationTargetsFirstDevice(t *testing.T) {
+	eng, _, _, reg := newTestEngine(t)
+	seedAlarm(t, reg)
+
+	notified := make(chan Notification, 1)
+	eng.SetNotifier(func(n Notification) { notified <- n })
+
+	rule := &AutomationRule{
+		Name: "Everyone left → arm alarm",
+		Then: []ThenAction{{
+			DeviceIDs: []string{"alarm-1"},
+			State:     map[string]any{"on": true},
+		}},
+	}
+	eng.notifyRuleRun(rule, "Turned on Alarm Panel · Everyone left")
+
+	select {
+	case got := <-notified:
+		if got.DeviceID != "alarm-1" {
+			t.Fatalf("DeviceID = %q; want alarm-1", got.DeviceID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("run notification was not sent")
+	}
+}
+
 func TestEngine_RunNotificationUsesLanguageProvider(t *testing.T) {
 	eng, _, _, reg := newTestEngine(t)
 	seedLamp(t, reg)

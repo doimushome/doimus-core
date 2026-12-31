@@ -13,9 +13,10 @@ import (
 // Actions are the optional interactive buttons, each carrying a one-shot token
 // the app echoes back to the hub when the user taps it.
 type Notification struct {
-	Title   string
-	Body    string
-	Actions []NotificationAction
+	Title    string
+	Body     string
+	DeviceID string
+	Actions  []NotificationAction
 }
 
 // NotificationAction is one button on an automation notification. Token is

@@ -1021,7 +1021,7 @@ func (e *Engine) notifyRuleRun(rule *AutomationRule, body string) {
 	if title == "" {
 		title = "Automation"
 	}
-	notifier(Notification{Title: title, Body: body})
+	notifier(Notification{Title: title, Body: body, DeviceID: e.firstRuleDeviceTarget(rule)})
 }
 
 // runNotificationBody builds the automatic run-notification body in the hub's
@@ -1373,6 +1373,36 @@ func (e *Engine) resolveActionTargets(action ThenAction) []string {
 	return deviceIDs
 }
 
+func (e *Engine) firstRuleDeviceTarget(rule *AutomationRule) string {
+	if rule == nil {
+		return ""
+	}
+	for i := range rule.Then {
+		action := rule.Then[i]
+		if action.Type != "" && action.Type != "set_device" {
+			continue
+		}
+		if ids := e.resolveActionTargets(action); len(ids) > 0 {
+			return ids[0]
+		}
+	}
+	return ""
+}
+
+func notifyActionTarget(notify *NotifyAction) string {
+	if notify == nil {
+		return ""
+	}
+	for _, button := range notify.Actions {
+		for _, deviceID := range button.DeviceIDs {
+			if deviceID != "" {
+				return deviceID
+			}
+		}
+	}
+	return ""
+}
+
 // isVirtualDevice reports whether a device was published by a plugin as a
 // computed accessory (intelligence services and hub-owned aggregates do this).
 func isVirtualDevice(d *registry.Device) bool {
@@ -1470,13 +1500,14 @@ func (e *Engine) executeNotify(rule *AutomationRule, action ThenAction, trig *tr
 	if action.Notify != nil && len(action.Notify.Actions) > 0 {
 		actions = e.mintPushActions(rule, action.Notify.Actions, trig)
 	}
+	deviceID := notifyActionTarget(action.Notify)
 
 	if notifier == nil {
 		e.log.Warn("automation notify skipped: no notifier configured",
 			"id", rule.ID, "name", rule.Name)
 		return nil
 	}
-	notifier(Notification{Title: title, Body: body, Actions: actions})
+	notifier(Notification{Title: title, Body: body, DeviceID: deviceID, Actions: actions})
 	return nil
 }
 
