@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-31
+
+### Fixed
+
+- Saving a plugin configuration now replays the device snapshot right behind
+  the live config push, so orchestrator plugins that restart their runtime in
+  `setConfig()` (Adaptive Thermostat) answer the app's immediate config test
+  with their room data instead of an empty device list.
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed
@@ -464,6 +473,7 @@ First public release.
   dependency tree is installed here, and the sandbox runs plugins with `--preserve-symlinks` so
   the resolution stays inside that directory.
 
+[0.4.3]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.3
 [0.4.2]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.2
 [0.4.1]: https://github.com/doimushome/doimus-core/releases/tag/v0.4.1
 [0.3.8]: https://github.com/doimushome/doimus-core/releases/tag/v0.3.8
