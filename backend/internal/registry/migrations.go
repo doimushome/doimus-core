@@ -302,6 +302,68 @@ var schemaMigrations = []migration{
 			CREATE INDEX IF NOT EXISTS idx_dsr_bucket ON device_sample_rollups(bucket_at);
 		`,
 	},
+	{
+		// Electricity keeps its original energy_* tables. Water and gas need
+		// the same counter/delta model with commodity and metric in the key so
+		// m³ and kWh are never aggregated together. Units are derived from the
+		// commodity/metric contract rather than duplicated on every row.
+		ID:   "011_commodity_usage",
+		Name: "commodity-aware utility usage counters and billing periods",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS device_usage_tracker (
+				device_id     TEXT NOT NULL,
+				commodity     TEXT NOT NULL,
+				metric        TEXT NOT NULL,
+				last_value    REAL NOT NULL,
+				pending_value REAL,
+				last_value_at DATETIME NOT NULL,
+				PRIMARY KEY (device_id, commodity, metric)
+			);
+
+			CREATE TABLE IF NOT EXISTS device_daily_usage (
+				id         INTEGER PRIMARY KEY AUTOINCREMENT,
+				device_id  TEXT NOT NULL,
+				commodity  TEXT NOT NULL,
+				metric     TEXT NOT NULL,
+				day        TEXT NOT NULL,
+				usage      REAL NOT NULL DEFAULT 0,
+				updated_at DATETIME NOT NULL,
+				UNIQUE(device_id, commodity, metric, day)
+			);
+
+			CREATE TABLE IF NOT EXISTS device_monthly_usage (
+				id         INTEGER PRIMARY KEY AUTOINCREMENT,
+				device_id  TEXT NOT NULL,
+				commodity  TEXT NOT NULL,
+				metric     TEXT NOT NULL,
+				year       INTEGER NOT NULL,
+				month      INTEGER NOT NULL,
+				usage      REAL NOT NULL DEFAULT 0,
+				updated_at DATETIME NOT NULL,
+				UNIQUE(device_id, commodity, metric, year, month)
+			);
+
+			-- Billing-period records cover non-continuous services: yearly
+			-- shared water allocations, manual meter reads and supplier bills.
+			-- They are deliberately separate from daily/monthly counter deltas.
+			CREATE TABLE IF NOT EXISTS device_usage_periods (
+				id          INTEGER PRIMARY KEY AUTOINCREMENT,
+				device_id   TEXT NOT NULL,
+				commodity   TEXT NOT NULL,
+				metric      TEXT NOT NULL,
+				start_date  TEXT NOT NULL,
+				end_date    TEXT NOT NULL,
+				usage       REAL NOT NULL,
+				cost        REAL,
+				currency    TEXT NOT NULL DEFAULT '',
+				source      TEXT NOT NULL DEFAULT 'manual',
+				label       TEXT NOT NULL DEFAULT '',
+				created_at  DATETIME NOT NULL,
+				updated_at  DATETIME NOT NULL,
+				UNIQUE(device_id, commodity, metric, start_date, end_date, source)
+			);
+		`,
+	},
 }
 
 // hasColumn reports whether the table currently has the named column.

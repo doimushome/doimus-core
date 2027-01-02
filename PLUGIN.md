@@ -311,7 +311,7 @@ by a registry test.
 | `blind` | Motorized blinds, curtains | `position` (0=closed, 100=open) |
 | `outlet` | Smart plug, power strip | `on`, `outlet_in_use`, `power`, `voltage`, `current`, `energy` |
 | `car_charger` | EV charger / wallbox | `on`, `online`, `outlet_in_use`, `connector_status`, `power`, `voltage`, `current`, `energy` |
-| `meter` | Utility meter (electricity, gas, water) | `energy`, `tariff_price_per_kwh` |
+| `meter` | Utility meter (electricity, gas, water) | Electricity: `energy`, `tariff_price_per_kwh`; water: `water_volume`; gas: `gas_volume`, `gas_energy` |
 | `speaker` | Smart speaker / media player | `on`, `volume`, `mute`, `track` |
 | `bridge` | IR / protocol bridge for sub-devices | `on`, `online` |
 | `water_heater` | Boiler, water heater | `temperature`, `target_temp`, `heating_state`, `boost` |
@@ -380,8 +380,11 @@ relays live view with `sendWebrtcSignaling`. Frame/image payloads are capped at
 | `power` | number (W) | Current power consumption |
 | `voltage` | number (V) | Current voltage |
 | `current` | number (A) | Current amperage |
-| `energy` | number (kWh) | **Cumulative** energy counter (register). Deltas between readings drive per-month kWh totals in the hub; never reset this counter between restarts |
-| `tariff_price_per_kwh` | number (currency/kWh) | *Optional.* Device-specific tariff used by the app to compute consumption costs. When absent, costs fall back to the hub-wide "Energy Tariff" config. Only meaningful alongside `energy` |
+| `energy` | number (kWh) | **Cumulative electricity** energy counter (register). Deltas between readings drive per-month kWh totals in the hub; never reset this counter between restarts |
+| `tariff_price_per_kwh` | number (currency/kWh) | *Optional.* Device-specific electricity tariff used by the app to compute consumption costs. When absent, costs fall back to the hub-wide "Energy Tariff" config. Only meaningful alongside `energy` |
+| `water_volume` | number (m³) | **Cumulative water** volume register. Deltas are stored in the commodity-aware water series, never in the electricity/kWh series |
+| `gas_volume` | number (m³) | **Cumulative gas** volume register |
+| `gas_energy` | number (kWh) | **Cumulative gas energy** register when the supplier reports thermal kWh in addition to volume |
 | `target_temp` | number (°C) | Target thermostat temperature |
 | `heating_state` | number | 0=off, 1=heating, 2=cooling |
 | `heating_mode` | number | 0=off, 1=heat, 2=cool, 3=auto |
@@ -428,7 +431,32 @@ reported by other plugins:
 
 `heating_state` on a heat-only `thermostat` has a special timeline mapping; see §1.12. It stays a tri-state value in device state.
 
-**Energy meters** (utility meters, whole-home monitors): register a `meter` device with the `energy` capability and push the **cumulative** counter under the `energy` state key. The app renders a monthly consumption summary (this-month cost + kWh, a daily-usage bar chart, and monthly history bars) for any `meter` device. (For backwards compatibility the app also recognizes the legacy pattern of a `sensor` device with `energy` and no live `power`/`current`/`voltage`.) The hub computes per-day and per-month kWh from `energy` deltas and exposes them via `GET /api/v1/devices/:id/energy/daily` and `GET /api/v1/devices/:id/energy/monthly`. Optionally report `tariff_price_per_kwh` to override the hub-wide tariff for cost display on that device.
+**Electricity meters** (utility meters, whole-home monitors): register a `meter` device with the `energy` capability and push the **cumulative** counter under the `energy` state key. The app renders a monthly consumption summary (this-month cost + kWh, a daily-usage bar chart, and monthly history bars) for any `meter` device. (For backwards compatibility the app also recognizes the legacy pattern of a `sensor` device with `energy` and no live `power`/`current`/`voltage`.) The hub computes per-day and per-month kWh from `energy` deltas and exposes them via `GET /api/v1/devices/:id/energy/daily` and `GET /api/v1/devices/:id/energy/monthly`. Optionally report `tariff_price_per_kwh` to override the hub-wide tariff for cost display on that device.
+
+**Water and gas meters** use separate commodity-aware series. Register a `meter` device with `water_volume`, `gas_volume`, and/or `gas_energy` capabilities, set `metadata.commodity` to `water` or `gas`, and push the **cumulative** register under the matching state key. The hub applies the same baseline/reset/delta rules but stores the result separately from electricity. Read it through:
+
+- `GET /api/v1/devices/:id/usage/daily?commodity=water&metric=volume&year=2027&month=1`
+- `GET /api/v1/devices/:id/usage/monthly?commodity=gas&metric=volume&limit=24`
+
+Do **not** publish water or gas volume under `energy`; the electricity pipeline treats that key as kWh and would mix commodities in the energy overview.
+
+Not every household has a live water or gas meter. A shared building water meter billed yearly, a manual reading, or a supplier bill should be represented as an explicit bounded period rather than as a daily delta. Store these with `POST /api/v1/devices/:id/usage/periods`:
+
+```json
+{
+  "commodity": "water",
+  "metric": "volume",
+  "start_date": "2026-01-01",
+  "end_date": "2026-12-31",
+  "usage": 123.4,
+  "cost": 184.32,
+  "currency": "EUR",
+  "source": "yearly-bill",
+  "label": "Shared building allocation"
+}
+```
+
+List periods with `GET /api/v1/devices/:id/usage/periods?commodity=water`. Periods are billing/allocation records; the hub does not spread their total across fake days. Plugins and clients may use `metadata.billing_mode` values `metered`, `manual`, `shared`, or `included` to distinguish continuous smart meters, occasional readings, shared allocations, and services included in rent or a building fee. A virtual utility device is valid for a shared service even when no physical meter belongs to the home.
 
 **Capabilities are the write allowlist.** `POST /api/v1/devices/:id/set` rejects any
 key not present in that device's `capabilities` with `unknown state key`. Writable keys

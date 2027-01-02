@@ -486,19 +486,28 @@ func (r *Registry) recordSample(deviceID string, state map[string]any) {
 		sample.Humidity = &v
 	}
 
-	if sample.Power == nil && sample.Current == nil && sample.Voltage == nil && sample.Energy == nil &&
-		sample.Temperature == nil && sample.Humidity == nil {
+	usageCounters := ExtractUsageCounters(deviceID, state)
+	hasSampleMetrics := sample.Power != nil || sample.Current != nil || sample.Voltage != nil ||
+		sample.Energy != nil || sample.Temperature != nil || sample.Humidity != nil
+
+	if !hasSampleMetrics && len(usageCounters) == 0 {
 		return
 	}
 
 	r.lastSample[deviceID] = sample.SampledAt
 
 	// Best-effort: don't fail the main operation on sample write error.
-	_ = r.store.RecordDeviceSample(sample)
+	if hasSampleMetrics {
+		_ = r.store.RecordDeviceSample(sample)
+	}
 
 	// Track monthly accumulated energy if we have a reading.
 	if sample.Energy != nil {
 		_ = r.store.RecordEnergyDelta(deviceID, *sample.Energy, sample.SampledAt)
+	}
+
+	for _, counter := range usageCounters {
+		_ = r.store.RecordUsageDelta(counter, sample.SampledAt)
 	}
 }
 
