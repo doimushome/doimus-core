@@ -1524,3 +1524,87 @@ func TestMultiCondition_Leaf_JSON_BackwardCompatible(t *testing.T) {
 		t.Errorf("device_id = %q, want sensor-1", w.DeviceID)
 	}
 }
+
+// TestEngine_Update_DoesNotReFireOnDecreaseWhileAboveThreshold verifies that
+// editing an automation whose condition is already true does not cause the next
+// state change to re-fire when the condition remains satisfied (e.g. presence
+// goes from 2→1 while the trigger is "above 0").
+func TestEngine_Update_DoesNotReFireOnDecreaseWhileAboveThreshold(t *testing.T) {
+	eng, _, hub, reg := newTestEngine(t)
+
+	// Register the device with people_home = 2.
+	if err := reg.Save(&registry.Device{
+		ID:           "people-at-home",
+		Name:         "People at home",
+		Capabilities: []string{"people_home"},
+		State:        map[string]any{"people_home": 2},
+	}); err != nil {
+		t.Fatalf("Save device: %v", err)
+	}
+
+	rule := &AutomationRule{
+		Name:    "Someone home",
+		Enabled: true,
+		When:    When{Type: "device_state", DeviceID: "people-at-home", Key: "people_home", Change: "above", Value: 0},
+		Then:    []ThenAction{{Type: "notify", Notify: &NotifyAction{Title: "home"}}},
+	}
+	if err := eng.Create(rule); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// First trigger: 0→1 fires.
+	eng.EvaluateDeviceChange("people-at-home", map[string]any{"people_home": 1})
+	time.Sleep(50 * time.Millisecond)
+	if !hub.received("automation_triggered") {
+		t.Fatal("expected first trigger (0→1 above 0)")
+	}
+
+	// Now simulate an edit (Update) — this is what was happening on the hub.
+	updated := &AutomationRule{
+		ID:      rule.ID,
+		Name:    "Someone home (edited)",
+		Enabled: true,
+		When:    When{Type: "device_state", DeviceID: "people-at-home", Key: "people_home", Change: "above", Value: 0},
+		Then:    []ThenAction{{Type: "notify", Notify: &NotifyAction{Title: "home"}}},
+	}
+	// Set the device state to 2 (simulating both people home).
+	if err := reg.Save(&registry.Device{
+		ID:           "people-at-home",
+		Name:         "People at home",
+		Capabilities: []string{"people_home"},
+		State:        map[string]any{"people_home": 2},
+	}); err != nil {
+		t.Fatalf("Save device: %v", err)
+	}
+	if err := eng.Update(updated); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	// Count events so far (should be exactly 1 from the first trigger).
+	hub.mu.Lock()
+	countAfterFirst := 0
+	for _, e := range hub.events {
+		if e == "automation_triggered" {
+			countAfterFirst++
+		}
+	}
+	hub.mu.Unlock()
+
+	// Now people_home goes from 2→1. This should NOT fire because the
+	// condition (people_home > 0) was already true before the edit.
+	eng.EvaluateDeviceChange("people-at-home", map[string]any{"people_home": 1})
+	time.Sleep(50 * time.Millisecond)
+
+	hub.mu.Lock()
+	countAfterSecond := 0
+	for _, e := range hub.events {
+		if e == "automation_triggered" {
+			countAfterSecond++
+		}
+	}
+	hub.mu.Unlock()
+
+	if countAfterSecond > countAfterFirst {
+		t.Fatal("automation re-fired after edit even though condition was already true (2→1, still above 0)")
+	}
+}

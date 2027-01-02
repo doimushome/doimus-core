@@ -313,7 +313,7 @@ func (e *Engine) Update(rule *AutomationRule) error {
 		delete(e.cronEntries, rule.ID)
 	}
 	e.rules[rule.ID] = rule
-	delete(e.rulePrevSatisfied, rule.ID)
+	e.reseedEdgeState(rule)
 	e.mu.Unlock()
 
 	if hasOld {
@@ -517,6 +517,40 @@ func ruleHasAnyTrigger(w *When) bool {
 	has := false
 	registry.WalkWhen(w, func(leaf *When) bool {
 		if leaf.Type == "device_state" && leaf.Change == "any" {
+			has = true
+			return true
+		}
+		return false
+	})
+	return has
+}
+
+// reseedEdgeState evaluates the rule's current trigger condition against live
+// device state and seeds rulePrevSatisfied accordingly, so that an edit does not
+// cause the next state change to re-fire a rule whose condition was already true.
+// Must be called with e.mu held (write lock).
+func (e *Engine) reseedEdgeState(rule *AutomationRule) {
+	if e.rulePrevSatisfied == nil {
+		e.rulePrevSatisfied = make(map[string]bool)
+	}
+	delete(e.rulePrevSatisfied, rule.ID)
+
+	// Only device_state-triggered rules use edge-gating.
+	if !ruleHasDeviceStateTrigger(&rule.When) {
+		return
+	}
+
+	// Evaluate the condition against the current live state of the watched device.
+	ctx := &evalContext{states: map[string]map[string]any{}}
+	satisfied := e.evalCondition(&rule.When, ctx) && e.evalConditions(rule.Conditions, ctx)
+	e.rulePrevSatisfied[rule.ID] = satisfied
+}
+
+// ruleHasDeviceStateTrigger reports whether the When tree contains any device_state leaf.
+func ruleHasDeviceStateTrigger(w *When) bool {
+	has := false
+	registry.WalkWhen(w, func(leaf *When) bool {
+		if leaf.Type == "device_state" {
 			has = true
 			return true
 		}
