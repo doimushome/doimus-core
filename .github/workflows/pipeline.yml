@@ -115,6 +115,21 @@ jobs:
         env:
           EXPECT_VERSION: ${{ needs.version.outputs.full }}
         run: ./scripts/smoke-image.sh doimus-core:local
+      - name: Compute image tags
+        id: image_tags
+        run: |
+          REPO="ghcr.io/${GITHUB_REPOSITORY}"
+          {
+            echo "list<<TAGS_EOF"
+            echo "${REPO}:${{ needs.version.outputs.docker_tag }}"
+            echo "${REPO}:sha-${GITHUB_SHA}"
+            # `latest` moves only on a version-tag push. An untagged main build
+            # is a dev/sha image and must not overwrite the `latest` boards pull.
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "${REPO}:latest"
+            fi
+            echo "TAGS_EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Build and push hub image
         uses: docker/build-push-action@v7
         with:
@@ -125,10 +140,7 @@ jobs:
           push: true
           build-args: |
             VERSION=${{ needs.version.outputs.full }}
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ needs.version.outputs.docker_tag }}
-            ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+          tags: ${{ steps.image_tags.outputs.list }}
 
   # Shared rootfs build — shared across all targets
   rootfs:
